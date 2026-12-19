@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+@layer components {
+  .workspace-tab {
+    position: relative;
+  }
+
+  .workspace-tab[data-state="active"]::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    inset-block-end: 0;
+    border-block-end: 2px solid currentColor;
+  }
+}

@@ -1,0 +1,106 @@
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+use thiserror::Error;
+
+const APP_DIR_NAME: &str = "videotool";
+const DATA_DIR_ENV: &str = "VIDEOTOOL_DATA_DIR";
+
+#[derive(Debug, Error)]
+pub enum PathError {
+    #[error("OS 표준 앱 데이터 디렉터리를 확인할 수 없습니다.")]
+    DataDirUnavailable,
+    #[error("디렉터리 생성 실패 ({path}): {source}")]
+    CreateDir {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    pub root: PathBuf,
+    pub db_dir: PathBuf,
+    pub config_dir: PathBuf,
+    pub runtimes_dir: PathBuf,
+    pub models_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub db_file: PathBuf,
+    pub config_file: PathBuf,
+}
+
+impl AppPaths {
+    pub fn resolve_default() -> Result<Self, PathError> {
+        if let Ok(override_dir) = env::var(DATA_DIR_ENV) {
+            let trimmed = override_dir.trim();
+            if !trimmed.is_empty() {
+                return Ok(Self::from_root(PathBuf::from(trimmed)));
+            }
+        }
+
+        let base = dirs::data_local_dir().ok_or(PathError::DataDirUnavailable)?;
+        Ok(Self::from_root(base.join(APP_DIR_NAME)))
+    }
+
+    pub fn from_root(root: PathBuf) -> Self {
+        let db_dir = root.join("db");
+        let config_dir = root.join("config");
+        let runtimes_dir = root.join("runtimes");
+        let models_dir = root.join("models");
+        let cache_dir = root.join("cache");
+        let db_file = db_dir.join("videotool.sqlite");
+        let config_file = config_dir.join("config.toml");
+
+        Self {
+            root,
+            db_dir,
+            config_dir,
+            runtimes_dir,
+            models_dir,
+            cache_dir,
+            db_file,
+            config_file,
+        }
+    }
+
+    pub fn ensure_dirs(&self) -> Result<(), PathError> {
+        for dir in [
+            &self.root,
+            &self.db_dir,
+            &self.config_dir,
+            &self.runtimes_dir,
+            &self.models_dir,
+            &self.cache_dir,
+        ] {
+            fs::create_dir_all(dir).map_err(|source| PathError::CreateDir {
+                path: dir.clone(),
+                source,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn ensure_dirs_creates_all_standard_subdirectories() {
+        let temp = TempDir::new().expect("temp dir");
+        let paths = AppPaths::from_root(temp.path().join("videotool"));
+
+        paths.ensure_dirs().expect("ensure dirs");
+
+        assert!(paths.root.is_dir());
+        assert!(paths.db_dir.is_dir());
+        assert!(paths.config_dir.is_dir());
+        assert!(paths.runtimes_dir.is_dir());
+        assert!(paths.models_dir.is_dir());
+        assert!(paths.cache_dir.is_dir());
+        assert_eq!(paths.db_file, paths.db_dir.join("videotool.sqlite"));
+        assert_eq!(paths.config_file, paths.config_dir.join("config.toml"));
+    }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "videotool"
+version = "0.0.0"
+description = "Local cross-platform video editing and AI subtitle/translation desktop application"
+authors = ["videotool"]
+edition = "2021"
+
+[lib]
+name = "videotool_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+dirs = "6"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
