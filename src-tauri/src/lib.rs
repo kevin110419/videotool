@@ -1,10 +1,12 @@
 pub mod commands;
 pub mod config;
 pub mod db;
+pub mod jobs;
 pub mod paths;
 
 use config::{load_or_init_config, ConfigLoadResult};
 use db::Database;
+use jobs::JobRunner;
 use paths::AppPaths;
 use std::sync::Mutex;
 
@@ -12,6 +14,7 @@ pub struct AppState {
     pub paths: AppPaths,
     pub db: Database,
     pub config: Mutex<ConfigLoadResult>,
+    pub job_runner: JobRunner,
 }
 
 impl AppState {
@@ -19,11 +22,13 @@ impl AppState {
         paths.ensure_dirs()?;
         let db = Database::initialize(&paths.db_file)?;
         let config_result = load_or_init_config(&paths.config_file)?;
+        let job_runner = JobRunner::new(paths.cache_dir.clone());
 
         Ok(Self {
             paths,
             db,
             config: Mutex::new(config_result),
+            job_runner,
         })
     }
 }
@@ -38,6 +43,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_app_bootstrap,
             commands::reload_config,
+            commands::jobs::get_current_job,
+            commands::jobs::cancel_current_job,
+            commands::jobs::start_mock_job,
         ])
         .run(tauri::generate_context!())
         .expect("error while running videotool application");

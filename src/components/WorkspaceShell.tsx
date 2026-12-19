@@ -1,7 +1,9 @@
 import * as Tabs from "@radix-ui/react-tabs";
 import { useEffect } from "react";
 import { useAppStore } from "../stores/appStore";
+import { useJobStore } from "../stores/jobStore";
 import type { WorkspaceId } from "../types/ipc";
+import { JobStatusBar } from "./JobStatusBar";
 
 interface WorkspaceDefinition {
   id: WorkspaceId;
@@ -52,6 +54,8 @@ export function WorkspaceShell() {
   const setActiveWorkspace = useAppStore((s) => s.setActiveWorkspace);
   const loadBootstrap = useAppStore((s) => s.loadBootstrap);
   const reloadConfig = useAppStore((s) => s.reloadConfig);
+  const job = useJobStore((s) => s.job);
+  const runMockJob = useJobStore((s) => s.runMockJob);
 
   useEffect(() => {
     void loadBootstrap();
@@ -75,7 +79,7 @@ export function WorkspaceShell() {
             videotool
           </h1>
           <span className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-xs font-mono text-zinc-300">
-            {bootstrap?.appVersion ?? "v0.0.0"}
+            {bootstrap?.appVersion ?? "v0.1.0"}
           </span>
         </div>
 
@@ -149,14 +153,25 @@ export function WorkspaceShell() {
             >
               로컬 환경 및 내장 설정 상태
             </h2>
-            <button
-              type="button"
-              onClick={() => void reloadConfig()}
-              disabled={loading || !bootstrap}
-              className="rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              설정 다시 불러오기
-            </button>
+            <div className="flex items-center gap-2">
+              {/* shortcut: Phase 1 비동기 작업 실행기 수동 검증용 트리거. Phase 2~7 실제 작업 연결 후 제거 */}
+              <button
+                type="button"
+                onClick={() => void runMockJob({ withSubprocess: true })}
+                disabled={!bootstrap || job?.status === "running"}
+                className="rounded-md border border-blue-700/80 bg-blue-950/60 px-3 py-1.5 text-xs font-medium text-blue-100 hover:bg-blue-900/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                모의 작업 실행
+              </button>
+              <button
+                type="button"
+                onClick={() => void reloadConfig()}
+                disabled={loading || !bootstrap}
+                className="rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                설정 다시 불러오기
+              </button>
+            </div>
           </div>
 
           {bootstrap ? (
@@ -200,6 +215,7 @@ export function WorkspaceShell() {
           )}
         </section>
       </main>
+      <JobStatusBar />
     </Tabs.Root>
   );
 }

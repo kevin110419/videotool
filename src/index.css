@@ -12,4 +12,31 @@
     inset-block-end: 0;
     border-block-end: 2px solid currentColor;
   }
+
+  .job-progress {
+    appearance: none;
+    border: 0 solid;
+    overflow: clip;
+    --progress-bar-radius: 9999px;
+    border-radius: var(--progress-bar-radius);
+    background: var(--progress-bar-track, #27272a);
+    block-size: 0.5rem;
+    inline-size: 100%;
+  }
+
+  .job-progress::-webkit-progress-bar {
+    background: transparent;
+  }
+
+  .job-progress::-webkit-progress-value {
+    background: var(--progress-bar-fill, #3b82f6);
+    border-radius: var(--progress-bar-radius);
+    transition: inline-size 0.2s ease-out;
+  }
+
+  .job-progress::-moz-progress-bar {
+    background: var(--progress-bar-fill, #3b82f6);
+    border-radius: var(--progress-bar-radius);
+    transition: inline-size 0.2s ease-out;
+  }
 }

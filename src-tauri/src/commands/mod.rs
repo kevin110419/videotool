@@ -1,3 +1,5 @@
+pub mod jobs;
+
 use crate::config::{load_or_init_config, AppConfig};
 use crate::AppState;
 use serde::Serialize;
