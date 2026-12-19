@@ -61,3 +61,51 @@ export interface LoadMediaResult {
   loaded: MediaMetadata[];
   failures: MediaLoadFailure[];
 }
+
+export type ExportMode = "merge" | "individual_cuts";
+
+export type EncodingMode = "lossless" | "reencode_mkv";
+
+export interface ExportCutClip {
+  mediaId: string;
+  startSec: number;
+  endSec: number;
+}
+
+export interface ExportRequest {
+  clips: ExportCutClip[];
+  mode: ExportMode;
+  outputDir: string;
+  allowReencode?: boolean;
+}
+
+export interface CompatibilityMismatch {
+  field: string;
+  clipIndex: number;
+  fileName: string;
+  expected: string;
+  actual: string;
+}
+
+export interface CompatibilityReport {
+  compatible: boolean;
+  mismatches: CompatibilityMismatch[];
+  summary: string;
+}
+
+export interface ExportCompletedEvent {
+  mode: ExportMode;
+  encodingMode: EncodingMode;
+  outputPaths: string[];
+  usedReencode: boolean;
+}
+
+export interface TimelineClip {
+  id: string;
+  mediaId: string;
+  fileName: string;
+  sourceStartSec: number;
+  sourceEndSec: number;
+  sourceDurationSec: number;
+  fps: number;
+}

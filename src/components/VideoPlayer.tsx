@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildMediaStreamUrl } from "../services/media";
 import { useJobStore } from "../stores/jobStore";
 import { useMediaStore } from "../stores/mediaStore";
+import { useTimelineStore } from "../stores/timelineStore";
 import type { MediaMetadata } from "../types/media";
 import {
   formatDurationMs,
@@ -33,6 +34,28 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
   const stepFrame = useMediaStore((s) => s.stepFrame);
   const requestProxy = useMediaStore((s) => s.requestProxy);
   const job = useJobStore((s) => s.job);
+  const timelineClips = useTimelineStore((s) => s.clips);
+  const selectedClipId = useTimelineStore((s) => s.selectedClipId);
+  const markMediaId = useTimelineStore((s) => s.markMediaId);
+  const markInSec = useTimelineStore((s) => s.markInSec);
+  const markOutSec = useTimelineStore((s) => s.markOutSec);
+
+  const clipOverlays = useMemo(() => {
+    if (!media) {
+      return [];
+    }
+    return timelineClips
+      .filter((clip) => clip.mediaId === media.id)
+      .map((clip) => ({
+        id: clip.id,
+        startSec: clip.sourceStartSec,
+        endSec: clip.sourceEndSec,
+        selected: clip.id === selectedClipId,
+      }));
+  }, [media, selectedClipId, timelineClips]);
+
+  const activeMarkIn = media && markMediaId === media.id ? markInSec : null;
+  const activeMarkOut = media && markMediaId === media.id ? markOutSec : null;
 
   const streamUrl =
     media && media.playbackStrategy !== "needs_proxy"
@@ -51,6 +74,21 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
   useEffect(() => {
     setDecodeError(null);
   }, [media?.id, media?.streamKey]);
+
+  // 클립 선택 등 외부 상태 변경으로 currentTime이 이동했을 때 <video> 위치를 동기화한다.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !streamUrl || isPlaying) {
+      return;
+    }
+    if (Math.abs(video.currentTime - currentTime) > 0.05) {
+      try {
+        video.currentTime = currentTime;
+      } catch {
+        // 메타데이터 로드 전 예외 무시
+      }
+    }
+  }, [currentTime, isPlaying, streamUrl]);
 
   // 재생 중 60fps에 가깝게 타임코드·타임라인 재생 헤드를 동기화한다.
   useEffect(() => {
@@ -364,6 +402,9 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         fps={effectiveFps}
         fileName={media?.fileName}
         keyframeTimestampsSec={media?.keyframeTimestampsSec ?? []}
+        markInSec={activeMarkIn}
+        markOutSec={activeMarkOut}
+        clipOverlays={clipOverlays}
         disabled={!media}
         onSeek={seekTo}
       />

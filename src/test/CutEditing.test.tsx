@@ -1,0 +1,358 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EditWorkspace } from "../components/EditWorkspace";
+import { useJobStore } from "../stores/jobStore";
+import { useMediaStore } from "../stores/mediaStore";
+import { useTimelineStore } from "../stores/timelineStore";
+import type {
+  CompatibilityReport,
+  ExportCompletedEvent,
+  MediaMetadata,
+} from "../types/media";
+
+const invokeMock = vi.fn();
+const openDialogMock = vi.fn();
+let exportCompletedListener:
+  | ((event: { payload: ExportCompletedEvent }) => void)
+  | null = null;
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
+  convertFileSrc: (key: string, protocol = "asset") =>
+    `http://${protocol}.localhost/${key}`,
+  Channel: class MockChannel<T> {
+    onmessage: ((message: T) => void) | null = null;
+  },
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(
+    async (
+      eventName: string,
+      cb: (event: { payload: unknown }) => void,
+    ) => {
+      if (eventName === "media://export-completed") {
+        exportCompletedListener = cb as (event: {
+          payload: ExportCompletedEvent;
+        }) => void;
+      }
+      return () => {
+        if (eventName === "media://export-completed") {
+          exportCompletedListener = null;
+        }
+      };
+    },
+  ),
+}));
+
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({
+    onDragDropEvent: vi.fn(async () => () => {}),
+  }),
+}));
+
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: (...args: unknown[]) => openDialogMock(...args),
+}));
+
+const CLIP_A: MediaMetadata = {
+  id: "media-a",
+  path: "C:\\videos\\intro.mp4",
+  fileName: "intro.mp4",
+  fileSizeBytes: 10_000_000,
+  containerFormat: "mov,mp4",
+  durationSec: 20,
+  width: 1920,
+  height: 1080,
+  fps: 30,
+  fpsRational: "30/1",
+  videoCodec: "h264",
+  pixelFormat: "yuv420p",
+  hasAudio: true,
+  audioStreams: [
+    { index: 1, codec: "aac", channels: 2, sampleRateHz: 48000 },
+  ],
+  keyframeTimestampsSec: [0, 2, 4, 6, 8, 10],
+  keyframesLoaded: true,
+  playbackStrategy: "direct",
+  proxyPlan: "none",
+  streamKey: "media-a",
+};
+
+const CLIP_B: MediaMetadata = {
+  id: "media-b",
+  path: "C:\\videos\\main.mkv",
+  fileName: "main.mkv",
+  fileSizeBytes: 15_000_000,
+  containerFormat: "matroska,webm",
+  durationSec: 30,
+  width: 1280,
+  height: 720,
+  fps: 60,
+  fpsRational: "60/1",
+  videoCodec: "hevc",
+  pixelFormat: "yuv420p10le",
+  hasAudio: true,
+  audioStreams: [
+    { index: 1, codec: "opus", channels: 2, sampleRateHz: 48000 },
+  ],
+  keyframeTimestampsSec: [0, 2, 4],
+  keyframesLoaded: true,
+  playbackStrategy: "proxy_ready",
+  proxyPlan: "transcode_h264",
+  streamKey: "proxy-media-b",
+};
+
+describe("Phase 3 Cut Editing and Export", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+    openDialogMock.mockReset();
+    exportCompletedListener = null;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+
+    useJobStore.setState({ job: null, error: null });
+    useTimelineStore.getState().reset();
+    useMediaStore.setState({
+      items: [CLIP_A, CLIP_B],
+      activeMediaId: CLIP_A.id,
+      currentTime: 0,
+      isPlaying: false,
+      loadingFiles: false,
+      ffmpegAvailable: true,
+      downloadingFfmpeg: false,
+      pendingLoadPaths: [],
+      probingKeyframesIds: {},
+      proxyAttemptStage: {},
+      error: null,
+      failures: [],
+    });
+
+    useTimelineStore.getState().ensureMediaOnTimeline([CLIP_A, CLIP_B]);
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_media_items") {
+        return { ok: true, data: [CLIP_A, CLIP_B] };
+      }
+      if (cmd === "check_ffmpeg_status") {
+        return { ok: true, data: { available: true } };
+      }
+      return { ok: true, data: null };
+    });
+  });
+
+  afterEach(() => {
+    delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+  });
+
+  it("supports In/Out cut creation, trim, split, delete, and drag-and-drop reorder synced with store", async () => {
+    const user = userEvent.setup();
+    render(<EditWorkspace />);
+
+    // 초기 2개 클립 배치 확인 (intro.mp4, main.mkv)
+    expect(useTimelineStore.getState().clips).toHaveLength(2);
+    expect(screen.getByTestId("timeline-clip-0")).toHaveTextContent("intro.mp4");
+    expect(screen.getByTestId("timeline-clip-1")).toHaveTextContent("main.mkv");
+
+    // 1) In/Out 지정 후 선택 클립 트림 (intro.mp4: 2s ~ 12s)
+    act(() => {
+      useMediaStore.getState().setCurrentTime(2);
+    });
+    await user.click(screen.getByRole("button", { name: "In 지정" }));
+
+    act(() => {
+      useMediaStore.getState().setCurrentTime(12);
+    });
+    await user.click(screen.getByRole("button", { name: "Out 지정" }));
+    expect(screen.getByTestId("inout-readout")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "선택 클립 트림" }));
+    expect(useTimelineStore.getState().clips[0].sourceStartSec).toBeCloseTo(2, 3);
+    expect(useTimelineStore.getState().clips[0].sourceEndSec).toBeCloseTo(12, 3);
+
+    // 2) 분할(Split): 재생 헤드 7s에서 첫 번째 클립을 [2..7], [7..12]로 분할
+    act(() => {
+      useMediaStore.getState().setCurrentTime(7);
+    });
+    await user.click(screen.getByRole("button", { name: "분할" }));
+    expect(useTimelineStore.getState().clips).toHaveLength(3);
+    expect(useTimelineStore.getState().clips[0].sourceEndSec).toBeCloseTo(7, 3);
+    expect(useTimelineStore.getState().clips[1].sourceStartSec).toBeCloseTo(7, 3);
+    expect(useTimelineStore.getState().clips[1].sourceEndSec).toBeCloseTo(12, 3);
+
+    // 3) 드래그 앤 드롭으로 3번째 클립(main.mkv)을 맨 앞(index 0)으로 순서 변경
+    const dataTransfer = {
+      effectAllowed: "move",
+      dropEffect: "move",
+      setData: vi.fn(),
+      getData: vi.fn(() => "2"),
+    };
+    fireEvent.dragStart(screen.getByTestId("timeline-clip-2"), { dataTransfer });
+    fireEvent.dragOver(screen.getByTestId("timeline-clip-0"), { dataTransfer });
+    fireEvent.drop(screen.getByTestId("timeline-clip-0"), { dataTransfer });
+
+    expect(useTimelineStore.getState().clips[0].fileName).toBe("main.mkv");
+    expect(screen.getByTestId("timeline-clip-0")).toHaveTextContent("main.mkv");
+
+    // 4) 버튼으로 순서 뒤로 이동 후 클립 삭제
+    await user.click(
+      screen.getByTestId("timeline-clip-0").querySelector("button")!,
+    );
+    await user.click(screen.getByRole("button", { name: "뒤로" }));
+    expect(useTimelineStore.getState().clips[1].fileName).toBe("main.mkv");
+
+    await user.click(screen.getByRole("button", { name: "클립 삭제" }));
+    expect(useTimelineStore.getState().clips).toHaveLength(2);
+    expect(
+      useTimelineStore
+        .getState()
+        .clips.every((clip) => clip.fileName === "intro.mp4"),
+    ).toBe(true);
+  });
+
+  it("shows confirmation dialog on stream mismatch and runs PRESET-01 reencode on confirm", async () => {
+    const user = userEvent.setup();
+    const mismatchReport: CompatibilityReport = {
+      compatible: false,
+      mismatches: [
+        {
+          field: "비디오 코덱",
+          clipIndex: 1,
+          fileName: "main.mkv",
+          expected: "h264",
+          actual: "hevc",
+        },
+        {
+          field: "해상도",
+          clipIndex: 1,
+          fileName: "main.mkv",
+          expected: "1920x1080",
+          actual: "1280x720",
+        },
+      ],
+      summary: "스트림 형식 불일치 항목 2건이 감지되었습니다.",
+    };
+
+    openDialogMock.mockResolvedValue("C:\\exports");
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_media_items") {
+        return { ok: true, data: [CLIP_A, CLIP_B] };
+      }
+      if (cmd === "check_ffmpeg_status") {
+        return { ok: true, data: { available: true } };
+      }
+      if (cmd === "check_export_compatibility") {
+        return { ok: true, data: mismatchReport };
+      }
+      if (cmd === "start_export_job") {
+        return {
+          ok: true,
+          data: {
+            jobId: "export-1",
+            name: "정밀 재인코딩 영상 병합 내보내기 (MKV)",
+            kind: "general",
+            status: "running",
+            progress: 0,
+            stage: "정밀 재인코딩 병합 중...",
+          },
+        };
+      }
+      return { ok: true, data: null };
+    });
+
+    render(<EditWorkspace />);
+
+    await user.click(screen.getByRole("button", { name: "병합 내보내기" }));
+
+    // 불일치 확인 대화상자가 표시되고, 아직 start_export_job은 호출되지 않아야 한다.
+    expect(
+      await screen.findByText(/스트림 형식 불일치 감지/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/H\.264 \(libx264, CRF 21, fast, yuv420p\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Opus 96k/)).toBeInTheDocument();
+    expect(
+      invokeMock.mock.calls.some(([cmd]) => cmd === "start_export_job"),
+    ).toBe(false);
+
+    // 승인 클릭 시 allowReencode: true로 start_export_job 호출
+    await user.click(
+      screen.getByRole("button", { name: "정밀 재인코딩으로 병합" }),
+    );
+
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        "start_export_job",
+        expect.objectContaining({
+          request: expect.objectContaining({
+            mode: "merge",
+            outputDir: "C:\\exports",
+            allowReencode: true,
+          }),
+        }),
+      );
+    });
+
+    // 완료 이벤트 수신 시 결과 경로 표시 확인
+    act(() => {
+      exportCompletedListener?.({
+        payload: {
+          mode: "merge",
+          encodingMode: "reencode_mkv",
+          outputPaths: ["C:\\exports\\intro_merged.mkv"],
+          usedReencode: true,
+        },
+      });
+    });
+
+    expect(
+      await screen.findByText("정밀 재인코딩 병합(MKV)이 완료되었습니다."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("C:\\exports\\intro_merged.mkv")).toBeInTheDocument();
+  });
+
+  it("starts individual cut lossless export directly without compatibility dialog", async () => {
+    const user = userEvent.setup();
+    openDialogMock.mockResolvedValue("C:\\exports");
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_media_items") {
+        return { ok: true, data: [CLIP_A, CLIP_B] };
+      }
+      if (cmd === "check_ffmpeg_status") {
+        return { ok: true, data: { available: true } };
+      }
+      if (cmd === "start_export_job") {
+        return {
+          ok: true,
+          data: {
+            jobId: "export-2",
+            name: "개별 컷 일괄 내보내기",
+            kind: "general",
+            status: "running",
+            progress: 0,
+            stage: "개별 컷 내보내기 (1/2)",
+          },
+        };
+      }
+      return { ok: true, data: null };
+    });
+
+    render(<EditWorkspace />);
+    await user.click(screen.getByRole("button", { name: "개별 컷 내보내기" }));
+
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        "start_export_job",
+        expect.objectContaining({
+          request: expect.objectContaining({
+            mode: "individual_cuts",
+            outputDir: "C:\\exports",
+            allowReencode: false,
+          }),
+        }),
+      );
+    });
+    expect(
+      invokeMock.mock.calls.some(([cmd]) => cmd === "check_export_compatibility"),
+    ).toBe(false);
+  });
+});

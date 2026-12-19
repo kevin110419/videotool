@@ -54,4 +54,14 @@
   .timeline-surface {
     contain: layout style paint;
   }
+
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgb(0 0 0 / 0.72);
+  }
 }

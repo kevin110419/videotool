@@ -1,4 +1,5 @@
 pub mod downloader;
+pub mod export;
 pub mod ffprobe;
 pub mod protocol;
 pub mod proxy;
@@ -34,6 +35,8 @@ pub enum MediaError {
     NoVideoStream(String),
     #[error("등록되지 않은 미디어 항목입니다: {0}")]
     MediaNotFound(String),
+    #[error("내보내기 요청이 올바르지 않습니다: {0}")]
+    InvalidExportInput(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

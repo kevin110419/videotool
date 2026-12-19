@@ -1,17 +1,21 @@
 import { useEffect, useState } from "react";
 import {
+  subscribeExportCompleted,
   subscribeFfmpegReady,
   subscribeMediaUpdated,
   subscribeWindowFileDrop,
 } from "../services/media";
 import { useJobStore } from "../stores/jobStore";
 import { useMediaStore } from "../stores/mediaStore";
+import { useTimelineStore } from "../stores/timelineStore";
 import type { MediaMetadata } from "../types/media";
 import {
   formatDurationMs,
   formatFileSize,
   splitFileNameExtension,
 } from "../utils/timecode";
+import { CutTimelinePanel } from "./CutTimelinePanel";
+import { ExportConfirmDialog } from "./ExportConfirmDialog";
 import { VideoPlayer } from "./VideoPlayer";
 
 function formatAudioSummary(media: MediaMetadata): string {
@@ -81,6 +85,10 @@ export function EditWorkspace() {
   const applyMediaUpdate = useMediaStore((s) => s.applyMediaUpdate);
   const requestProxy = useMediaStore((s) => s.requestProxy);
   const clearError = useMediaStore((s) => s.clearError);
+  const addClipFromMedia = useTimelineStore((s) => s.addClipFromMedia);
+  const handleExportCompleted = useTimelineStore(
+    (s) => s.handleExportCompleted,
+  );
   const isJobRunning = useJobStore((s) => s.job?.status === "running");
 
   const activeMedia =
@@ -90,6 +98,7 @@ export function EditWorkspace() {
     let active = true;
     let unlistenMedia: (() => void) | undefined;
     let unlistenFfmpeg: (() => void) | undefined;
+    let unlistenExport: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
 
     void syncMediaItems();
@@ -119,6 +128,18 @@ export function EditWorkspace() {
       }
     });
 
+    void subscribeExportCompleted((event) => {
+      if (active) {
+        handleExportCompleted(event);
+      }
+    }).then((fn) => {
+      if (active) {
+        unlistenExport = fn;
+      } else {
+        fn();
+      }
+    });
+
     void subscribeWindowFileDrop({
       onHover: (hovering) => {
         if (active) {
@@ -142,10 +163,12 @@ export function EditWorkspace() {
       active = false;
       unlistenMedia?.();
       unlistenFfmpeg?.();
+      unlistenExport?.();
       unlistenDrop?.();
     };
   }, [
     applyMediaUpdate,
+    handleExportCompleted,
     handleFfmpegReady,
     loadPaths,
     syncFfmpegStatus,
@@ -172,7 +195,7 @@ export function EditWorkspace() {
             동영상 편집 작업 영역
           </h2>
           <p className="mt-1 text-xs text-zinc-400">
-            단일 또는 복수 동영상 파일을 불러와 메타데이터를 확인하고, 타임라인 스크러빙 및 프레임 단위 이동을 수행합니다. 원본 파일은 항상 읽기 전용으로 유지됩니다.
+            단일 또는 복수 동영상 파일을 불러와 수동 컷 편집(In/Out, 분할, 삭제, 순서 변경) 및 기본 설정 내보내기(병합·개별 컷)를 수행합니다. 원본 파일은 항상 읽기 전용으로 유지됩니다.
           </p>
         </div>
 
@@ -256,7 +279,10 @@ export function EditWorkspace() {
       )}
 
       <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
-        <VideoPlayer media={activeMedia} />
+        <div className="flex min-w-0 flex-col gap-4">
+          <VideoPlayer media={activeMedia} />
+          <CutTimelinePanel activeMedia={activeMedia} />
+        </div>
 
         <div className="flex min-w-0 flex-col gap-4">
           <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3.5">
@@ -302,6 +328,15 @@ export function EditWorkspace() {
                           {item.fps > 0 ? `${item.fps.toFixed(2)}fps` : "N/A"} ·{" "}
                           {formatDurationMs(item.durationSec)}
                         </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => addClipFromMedia(item)}
+                        aria-label={`${item.fileName} 타임라인에 추가`}
+                        className="min-h-7 shrink-0 rounded border border-blue-800/80 bg-blue-950/60 px-2 text-xs text-blue-200 hover:bg-blue-900/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
+                      >
+                        + 트랙
                       </button>
 
                       <button
@@ -423,6 +458,8 @@ export function EditWorkspace() {
           </div>
         </div>
       </div>
+
+      <ExportConfirmDialog />
     </section>
   );
 }

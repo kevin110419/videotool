@@ -5,7 +5,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { invokeIpc, isTauriRuntime } from "./ipc";
 import type { JobSnapshot } from "../types/jobs";
 import type {
+  CompatibilityReport,
   EnsureFfmpegResult,
+  ExportCompletedEvent,
+  ExportCutClip,
+  ExportRequest,
   FfmpegStatus,
   LoadMediaResult,
   MediaMetadata,
@@ -14,6 +18,7 @@ import type {
 export const MEDIA_PROTOCOL_NAME = "media";
 export const MEDIA_UPDATED_EVENT = "media://updated";
 export const FFMPEG_READY_EVENT = "media://ffmpeg-ready";
+export const EXPORT_COMPLETED_EVENT = "media://export-completed";
 
 export const VIDEO_FILE_EXTENSIONS = [
   "mp4",
@@ -51,6 +56,23 @@ export async function pickMediaFiles(): Promise<string[]> {
     return [];
   }
   return Array.isArray(selected) ? selected : [selected];
+}
+
+export async function pickExportDirectory(): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+
+  const selected = await open({
+    title: "내보내기 저장 폴더 선택",
+    multiple: false,
+    directory: true,
+  });
+
+  if (!selected) {
+    return null;
+  }
+  return Array.isArray(selected) ? (selected[0] ?? null) : selected;
 }
 
 export function checkFfmpegStatus(): Promise<FfmpegStatus> {
@@ -99,6 +121,30 @@ export function prepareMediaProxy(
   });
 }
 
+export function checkExportCompatibility(
+  clips: ExportCutClip[],
+): Promise<CompatibilityReport> {
+  return invokeIpc<CompatibilityReport>("check_export_compatibility", {
+    clips,
+  });
+}
+
+export function startExportJob(
+  request: ExportRequest,
+  onProgress: (snapshot: JobSnapshot) => void,
+): Promise<JobSnapshot> {
+  const onEvent = new Channel<JobSnapshot>();
+  onEvent.onmessage = onProgress;
+
+  return invokeIpc<JobSnapshot>("start_export_job", {
+    request: {
+      ...request,
+      allowReencode: request.allowReencode ?? false,
+    },
+    onEvent,
+  });
+}
+
 export function buildMediaStreamUrl(streamKey: string): string {
   if (!streamKey || !isTauriRuntime()) {
     return "";
@@ -126,6 +172,18 @@ export async function subscribeFfmpegReady(
   }
 
   return listen<FfmpegStatus>(FFMPEG_READY_EVENT, (event) => {
+    listener(event.payload);
+  });
+}
+
+export async function subscribeExportCompleted(
+  listener: (event: ExportCompletedEvent) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    return () => {};
+  }
+
+  return listen<ExportCompletedEvent>(EXPORT_COMPLETED_EVENT, (event) => {
     listener(event.payload);
   });
 }

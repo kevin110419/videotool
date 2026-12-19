@@ -1,0 +1,1137 @@
+use super::proxy::parse_ffmpeg_progress_sec;
+use super::{MediaError, MediaMetadata, MediaRegistry};
+use crate::jobs::{JobContext, JobError};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use tokio::process::Command;
+
+/// PRESET-01: 정밀 재인코딩 전환 시 고정 파라미터
+pub const PRESET_REENCODE_CONTAINER: &str = "matroska";
+pub const PRESET_REENCODE_EXTENSION: &str = "mkv";
+pub const PRESET_REENCODE_VIDEO_CODEC: &str = "libx264";
+pub const PRESET_REENCODE_CRF: &str = "21";
+pub const PRESET_REENCODE_PRESET: &str = "fast";
+pub const PRESET_REENCODE_PIX_FMT: &str = "yuv420p";
+pub const PRESET_REENCODE_AUDIO_CODEC: &str = "libopus";
+pub const PRESET_REENCODE_AUDIO_BITRATE: &str = "96k";
+
+const MIN_CLIP_DURATION_SEC: f64 = 0.01;
+const FPS_COMPAT_TOLERANCE: f64 = 0.05;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportMode {
+    Merge,
+    IndividualCuts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EncodingMode {
+    Lossless,
+    ReencodeMkv,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportCutClip {
+    pub media_id: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportRequest {
+    pub clips: Vec<ExportCutClip>,
+    pub mode: ExportMode,
+    pub output_dir: String,
+    #[serde(default)]
+    pub allow_reencode: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompatibilityMismatch {
+    pub field: String,
+    pub clip_index: usize,
+    pub file_name: String,
+    pub expected: String,
+    pub actual: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompatibilityReport {
+    pub compatible: bool,
+    pub mismatches: Vec<CompatibilityMismatch>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportCompletedEvent {
+    pub mode: ExportMode,
+    pub encoding_mode: EncodingMode,
+    pub output_paths: Vec<String>,
+    pub used_reencode: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedExportClip {
+    pub source_path: PathBuf,
+    pub metadata: MediaMetadata,
+    pub start_sec: f64,
+    pub end_sec: f64,
+}
+
+impl ResolvedExportClip {
+    pub fn duration_sec(&self) -> f64 {
+        (self.end_sec - self.start_sec).max(0.0)
+    }
+}
+
+pub fn resolve_export_clips(
+    registry: &MediaRegistry,
+    clips: &[ExportCutClip],
+) -> Result<Vec<ResolvedExportClip>, MediaError> {
+    if clips.is_empty() {
+        return Err(MediaError::InvalidExportInput(
+            "내보낼 클립이 없습니다.".to_string(),
+        ));
+    }
+
+    let mut resolved = Vec::with_capacity(clips.len());
+    for (idx, clip) in clips.iter().enumerate() {
+        let entry = registry
+            .get(&clip.media_id)
+            .ok_or_else(|| MediaError::MediaNotFound(clip.media_id.clone()))?;
+
+        if !entry.source_path.is_file() {
+            return Err(MediaError::FileNotFound(
+                entry.source_path.to_string_lossy().into_owned(),
+            ));
+        }
+
+        if !clip.start_sec.is_finite() || !clip.end_sec.is_finite() {
+            return Err(MediaError::InvalidExportInput(format!(
+                "클립 #{}의 시작/종료 시각이 유효하지 않습니다.",
+                idx + 1
+            )));
+        }
+
+        let max_dur = entry.metadata.duration_sec;
+        let start = clip.start_sec.clamp(0.0, max_dur);
+        let end = clip.end_sec.clamp(0.0, max_dur);
+        if end - start < MIN_CLIP_DURATION_SEC {
+            return Err(MediaError::InvalidExportInput(format!(
+                "클립 #{}({})의 구간 길이가 너무 짧습니다.",
+                idx + 1,
+                entry.metadata.file_name
+            )));
+        }
+
+        resolved.push(ResolvedExportClip {
+            source_path: entry.source_path,
+            metadata: entry.metadata,
+            start_sec: start,
+            end_sec: end,
+        });
+    }
+
+    Ok(resolved)
+}
+
+/// 복수 클립 무손실 병합 전 스트림 호환성(비디오 코덱, 해상도, FPS, 픽셀 포맷, 오디오)을 검증한다.
+pub fn check_stream_compatibility(clips: &[ResolvedExportClip]) -> CompatibilityReport {
+    if clips.len() <= 1 {
+        return CompatibilityReport {
+            compatible: true,
+            mismatches: Vec::new(),
+            summary: "단일 클립으로 무손실 내보내기가 가능합니다.".to_string(),
+        };
+    }
+
+    let baseline = &clips[0].metadata;
+    let baseline_audio = baseline.audio_streams.first();
+    let mut mismatches = Vec::new();
+
+    for (idx, clip) in clips.iter().enumerate().skip(1) {
+        let meta = &clip.metadata;
+
+        if !meta.video_codec.eq_ignore_ascii_case(&baseline.video_codec) {
+            mismatches.push(CompatibilityMismatch {
+                field: "비디오 코덱".to_string(),
+                clip_index: idx,
+                file_name: meta.file_name.clone(),
+                expected: baseline.video_codec.clone(),
+                actual: meta.video_codec.clone(),
+            });
+        }
+
+        if meta.width != baseline.width || meta.height != baseline.height {
+            mismatches.push(CompatibilityMismatch {
+                field: "해상도".to_string(),
+                clip_index: idx,
+                file_name: meta.file_name.clone(),
+                expected: format!("{}x{}", baseline.width, baseline.height),
+                actual: format!("{}x{}", meta.width, meta.height),
+            });
+        }
+
+        if (meta.fps - baseline.fps).abs() > FPS_COMPAT_TOLERANCE {
+            mismatches.push(CompatibilityMismatch {
+                field: "프레임레이트(FPS)".to_string(),
+                clip_index: idx,
+                file_name: meta.file_name.clone(),
+                expected: format!("{:.2} fps ({})", baseline.fps, baseline.fps_rational),
+                actual: format!("{:.2} fps ({})", meta.fps, meta.fps_rational),
+            });
+        }
+
+        let base_pix = baseline
+            .pixel_format
+            .as_deref()
+            .unwrap_or("unknown")
+            .to_ascii_lowercase();
+        let curr_pix = meta
+            .pixel_format
+            .as_deref()
+            .unwrap_or("unknown")
+            .to_ascii_lowercase();
+        if base_pix != curr_pix {
+            mismatches.push(CompatibilityMismatch {
+                field: "픽셀 포맷".to_string(),
+                clip_index: idx,
+                file_name: meta.file_name.clone(),
+                expected: base_pix,
+                actual: curr_pix,
+            });
+        }
+
+        let curr_audio = meta.audio_streams.first();
+        match (baseline_audio, curr_audio) {
+            (None, None) => {}
+            (Some(_), None) | (None, Some(_)) => {
+                mismatches.push(CompatibilityMismatch {
+                    field: "오디오 스트림 유무".to_string(),
+                    clip_index: idx,
+                    file_name: meta.file_name.clone(),
+                    expected: if baseline_audio.is_some() {
+                        "있음".to_string()
+                    } else {
+                        "없음".to_string()
+                    },
+                    actual: if curr_audio.is_some() {
+                        "있음".to_string()
+                    } else {
+                        "없음".to_string()
+                    },
+                });
+            }
+            (Some(base_a), Some(curr_a)) => {
+                if !curr_a.codec.eq_ignore_ascii_case(&base_a.codec) {
+                    mismatches.push(CompatibilityMismatch {
+                        field: "오디오 코덱".to_string(),
+                        clip_index: idx,
+                        file_name: meta.file_name.clone(),
+                        expected: base_a.codec.clone(),
+                        actual: curr_a.codec.clone(),
+                    });
+                }
+                if base_a.sample_rate_hz != curr_a.sample_rate_hz {
+                    mismatches.push(CompatibilityMismatch {
+                        field: "오디오 샘플 레이트".to_string(),
+                        clip_index: idx,
+                        file_name: meta.file_name.clone(),
+                        expected: format_opt_hz(base_a.sample_rate_hz),
+                        actual: format_opt_hz(curr_a.sample_rate_hz),
+                    });
+                }
+                if base_a.channels != curr_a.channels {
+                    mismatches.push(CompatibilityMismatch {
+                        field: "오디오 채널".to_string(),
+                        clip_index: idx,
+                        file_name: meta.file_name.clone(),
+                        expected: format_opt_ch(base_a.channels),
+                        actual: format_opt_ch(curr_a.channels),
+                    });
+                }
+            }
+        }
+    }
+
+    if mismatches.is_empty() {
+        CompatibilityReport {
+            compatible: true,
+            mismatches,
+            summary: "모든 클립의 스트림 형식이 일치하여 무손실 고속 병합이 가능합니다.".to_string(),
+        }
+    } else {
+        let count = mismatches.len();
+        CompatibilityReport {
+            compatible: false,
+            mismatches,
+            summary: format!(
+                "스트림 형식 불일치 항목 {count}건이 감지되었습니다. 정밀 재인코딩(MKV / H.264 + Opus)으로 전환하여 병합할 수 있습니다."
+            ),
+        }
+    }
+}
+
+fn format_opt_hz(val: Option<u32>) -> String {
+    val.map(|hz| format!("{hz} Hz"))
+        .unwrap_or_else(|| "알 수 없음".to_string())
+}
+
+fn format_opt_ch(val: Option<u32>) -> String {
+    val.map(|ch| format!("{ch}ch"))
+        .unwrap_or_else(|| "알 수 없음".to_string())
+}
+
+pub fn resolve_source_extension(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "mp4".to_string())
+}
+
+pub fn resolve_file_stem(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("video")
+        .to_string()
+}
+
+/// PRESET-01 병합 파일명: `{첫번째원본명}_merged.{확장자}` (재인코딩 시 `.mkv`)
+pub fn build_merged_output_path(
+    output_dir: &Path,
+    first_source: &Path,
+    reencode: bool,
+    protected_sources: &HashSet<PathBuf>,
+) -> PathBuf {
+    let stem = resolve_file_stem(first_source);
+    let ext = if reencode {
+        PRESET_REENCODE_EXTENSION.to_string()
+    } else {
+        resolve_source_extension(first_source)
+    };
+    let base_name = format!("{stem}_merged");
+    resolve_non_colliding_path(output_dir, &base_name, &ext, &HashSet::new(), protected_sources)
+}
+
+/// PRESET-01 개별 컷 파일명: `{원본명}_cut_{순번:03d}.{확장자}` (재인코딩 시 `.mkv`)
+pub fn build_individual_cut_output_path(
+    output_dir: &Path,
+    source: &Path,
+    one_based_index: usize,
+    reencode: bool,
+    reserved: &HashSet<PathBuf>,
+    protected_sources: &HashSet<PathBuf>,
+) -> PathBuf {
+    let stem = resolve_file_stem(source);
+    let ext = if reencode {
+        PRESET_REENCODE_EXTENSION.to_string()
+    } else {
+        resolve_source_extension(source)
+    };
+    let base_name = format!("{stem}_cut_{one_based_index:03}");
+    resolve_non_colliding_path(output_dir, &base_name, &ext, reserved, protected_sources)
+}
+
+fn resolve_non_colliding_path(
+    output_dir: &Path,
+    base_name: &str,
+    ext: &str,
+    reserved: &HashSet<PathBuf>,
+    protected_sources: &HashSet<PathBuf>,
+) -> PathBuf {
+    let first = output_dir.join(format!("{base_name}.{ext}"));
+    if !first.exists() && !reserved.contains(&first) && !protected_sources.contains(&first) {
+        return first;
+    }
+
+    for suffix in 1..10_000 {
+        let candidate = output_dir.join(format!("{base_name}_{suffix}.{ext}"));
+        if !candidate.exists()
+            && !reserved.contains(&candidate)
+            && !protected_sources.contains(&candidate)
+        {
+            return candidate;
+        }
+    }
+
+    output_dir.join(format!("{base_name}_{}.{ext}", uuid::Uuid::new_v4()))
+}
+
+/// 단일 구간 무손실 자르기(`-c copy`) FFmpeg 인자 생성.
+pub fn build_lossless_cut_args(
+    input: &Path,
+    start_sec: f64,
+    duration_sec: f64,
+    output: &Path,
+) -> Vec<String> {
+    vec![
+        "-nostdin".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-progress".to_string(),
+        "pipe:1".to_string(),
+        "-y".to_string(),
+        "-ss".to_string(),
+        format!("{start_sec:.6}"),
+        "-i".to_string(),
+        input.to_string_lossy().into_owned(),
+        "-t".to_string(),
+        format!("{duration_sec:.6}"),
+        "-map".to_string(),
+        "0:v:0".to_string(),
+        "-map".to_string(),
+        "0:a:0?".to_string(),
+        "-c".to_string(),
+        "copy".to_string(),
+        "-avoid_negative_ts".to_string(),
+        "make_zero".to_string(),
+        output.to_string_lossy().into_owned(),
+    ]
+}
+
+/// FFmpeg concat demuxer 목록 파일 콘텐츠 생성.
+pub fn format_concat_demuxer_list(segment_paths: &[PathBuf]) -> String {
+    let mut lines = Vec::with_capacity(segment_paths.len());
+    for path in segment_paths {
+        let normalized = path.to_string_lossy().replace('\\', "/");
+        let escaped = normalized.replace('\'', r"'\''");
+        lines.push(format!("file '{escaped}'"));
+    }
+    lines.join("\n") + "\n"
+}
+
+/// 무손실 `concat` demuxer 병합 FFmpeg 인자 생성.
+pub fn build_lossless_concat_args(list_file: &Path, output: &Path) -> Vec<String> {
+    vec![
+        "-nostdin".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-progress".to_string(),
+        "pipe:1".to_string(),
+        "-y".to_string(),
+        "-f".to_string(),
+        "concat".to_string(),
+        "-safe".to_string(),
+        "0".to_string(),
+        "-i".to_string(),
+        list_file.to_string_lossy().into_owned(),
+        "-c".to_string(),
+        "copy".to_string(),
+        output.to_string_lossy().into_owned(),
+    ]
+}
+
+fn ensure_even_dimension(value: u32) -> u32 {
+    let clamped = value.max(2);
+    if clamped % 2 == 0 {
+        clamped
+    } else {
+        clamped - 1
+    }
+}
+
+/// PRESET-01 정밀 재인코딩 병합 FFmpeg 인자 생성.
+/// MKV 기본 먹싱 / H.264(libx264, CRF 21, preset fast, yuv420p) + Opus(libopus, 96k).
+pub fn build_reencode_merge_args(clips: &[ResolvedExportClip], output: &Path) -> Vec<String> {
+    let target_w = ensure_even_dimension(clips[0].metadata.width);
+    let target_h = ensure_even_dimension(clips[0].metadata.height);
+    let target_fps = if clips[0].metadata.fps.is_finite() && clips[0].metadata.fps > 0.0 {
+        clips[0].metadata.fps
+    } else {
+        30.0
+    };
+    let has_any_audio = clips.iter().any(|c| c.metadata.has_audio);
+
+    let mut args = vec![
+        "-nostdin".to_string(),
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-progress".to_string(),
+        "pipe:1".to_string(),
+        "-y".to_string(),
+    ];
+
+    for clip in clips {
+        args.extend([
+            "-ss".to_string(),
+            format!("{:.6}", clip.start_sec),
+            "-t".to_string(),
+            format!("{:.6}", clip.duration_sec()),
+            "-i".to_string(),
+            clip.source_path.to_string_lossy().into_owned(),
+        ]);
+    }
+
+    let mut filter_parts = Vec::new();
+    let mut concat_inputs = String::new();
+
+    for (idx, clip) in clips.iter().enumerate() {
+        filter_parts.push(format!(
+            "[{idx}:v:0]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,fps={target_fps:.6},format={PRESET_REENCODE_PIX_FMT},setsar=1,setpts=PTS-STARTPTS[v{idx}]"
+        ));
+
+        if has_any_audio {
+            if clip.metadata.has_audio {
+                filter_parts.push(format!(
+                    "[{idx}:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{idx}]"
+                ));
+            } else {
+                filter_parts.push(format!(
+                    "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration={:.6},asetpts=PTS-STARTPTS[a{idx}]",
+                    clip.duration_sec()
+                ));
+            }
+            concat_inputs.push_str(&format!("[v{idx}][a{idx}]"));
+        } else {
+            concat_inputs.push_str(&format!("[v{idx}]"));
+        }
+    }
+
+    let n = clips.len();
+    if has_any_audio {
+        filter_parts.push(format!("{concat_inputs}concat=n={n}:v=1:a=1[vout][aout]"));
+    } else {
+        filter_parts.push(format!("{concat_inputs}concat=n={n}:v=1:a=0[vout]"));
+    }
+
+    args.extend([
+        "-filter_complex".to_string(),
+        filter_parts.join(";"),
+        "-map".to_string(),
+        "[vout]".to_string(),
+    ]);
+
+    if has_any_audio {
+        args.extend(["-map".to_string(), "[aout]".to_string()]);
+    }
+
+    args.extend([
+        "-c:v".to_string(),
+        PRESET_REENCODE_VIDEO_CODEC.to_string(),
+        "-crf".to_string(),
+        PRESET_REENCODE_CRF.to_string(),
+        "-preset".to_string(),
+        PRESET_REENCODE_PRESET.to_string(),
+        "-pix_fmt".to_string(),
+        PRESET_REENCODE_PIX_FMT.to_string(),
+    ]);
+
+    if has_any_audio {
+        args.extend([
+            "-c:a".to_string(),
+            PRESET_REENCODE_AUDIO_CODEC.to_string(),
+            "-b:a".to_string(),
+            PRESET_REENCODE_AUDIO_BITRATE.to_string(),
+        ]);
+    }
+
+    args.extend([
+        "-f".to_string(),
+        PRESET_REENCODE_CONTAINER.to_string(),
+        output.to_string_lossy().into_owned(),
+    ]);
+
+    args
+}
+
+/// Phase 1 JobRunner 컨텍스트에서 내보내기(병합 또는 개별 컷)를 실행한다.
+pub async fn run_export_with_job(
+    ctx: &JobContext,
+    ffmpeg_bin: &Path,
+    clips: &[ResolvedExportClip],
+    mode: ExportMode,
+    output_dir: &Path,
+    use_reencode: bool,
+) -> Result<ExportCompletedEvent, JobError> {
+    ctx.check_cancelled()?;
+
+    fs::create_dir_all(output_dir).map_err(|source| JobError::TempIo {
+        path: output_dir.to_path_buf(),
+        source,
+    })?;
+
+    let protected_sources: HashSet<PathBuf> = clips.iter().map(|c| c.source_path.clone()).collect();
+
+    match mode {
+        ExportMode::IndividualCuts => {
+            let output_paths = execute_individual_cuts(
+                ctx,
+                ffmpeg_bin,
+                clips,
+                output_dir,
+                &protected_sources,
+            )
+            .await?;
+            Ok(ExportCompletedEvent {
+                mode,
+                encoding_mode: EncodingMode::Lossless,
+                output_paths: output_paths
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect(),
+                used_reencode: false,
+            })
+        }
+        ExportMode::Merge => {
+            let encoding_mode = if use_reencode {
+                EncodingMode::ReencodeMkv
+            } else {
+                EncodingMode::Lossless
+            };
+            let output_path = if use_reencode {
+                execute_reencode_merge(ctx, ffmpeg_bin, clips, output_dir, &protected_sources)
+                    .await?
+            } else {
+                execute_lossless_merge(ctx, ffmpeg_bin, clips, output_dir, &protected_sources)
+                    .await?
+            };
+            Ok(ExportCompletedEvent {
+                mode,
+                encoding_mode,
+                output_paths: vec![output_path.to_string_lossy().into_owned()],
+                used_reencode: use_reencode,
+            })
+        }
+    }
+}
+
+async fn execute_individual_cuts(
+    ctx: &JobContext,
+    ffmpeg_bin: &Path,
+    clips: &[ResolvedExportClip],
+    output_dir: &Path,
+    protected_sources: &HashSet<PathBuf>,
+) -> Result<Vec<PathBuf>, JobError> {
+    let total_duration: f64 = clips.iter().map(ResolvedExportClip::duration_sec).sum();
+    let safe_total = total_duration.max(0.001);
+    let mut completed_duration = 0.0;
+    let mut reserved = HashSet::new();
+    let mut final_paths = Vec::with_capacity(clips.len());
+    let total_clips = clips.len();
+
+    for (idx, clip) in clips.iter().enumerate() {
+        ctx.check_cancelled()?;
+        let final_path = build_individual_cut_output_path(
+            output_dir,
+            &clip.source_path,
+            idx + 1,
+            false,
+            &reserved,
+            protected_sources,
+        );
+        reserved.insert(final_path.clone());
+
+        let ext = resolve_source_extension(&final_path);
+        let temp_output = build_part_path(output_dir, ctx.job_id(), idx, &ext);
+        ctx.register_temp_path(temp_output.clone());
+
+        let stage = format!(
+            "개별 컷 내보내기 ({}/{total_clips}): {}",
+            idx + 1,
+            clip.metadata.file_name
+        );
+        let base_pct = (5.0 + (completed_duration / safe_total) * 90.0).round() as u8;
+        ctx.report_progress(base_pct.clamp(5, 95), &stage);
+
+        let clip_dur = clip.duration_sec();
+        let args = build_lossless_cut_args(&clip.source_path, clip.start_sec, clip_dur, &temp_output);
+        run_ffmpeg_with_progress(
+            ctx,
+            ffmpeg_bin,
+            &args,
+            clip_dur,
+            base_pct,
+            (5.0 + ((completed_duration + clip_dur) / safe_total) * 90.0).round() as u8,
+            &stage,
+        )
+        .await?;
+
+        ctx.check_cancelled()?;
+        commit_output_file(&temp_output, &final_path)?;
+        completed_duration += clip_dur;
+        final_paths.push(final_path);
+    }
+
+    ctx.report_progress(98, "개별 컷 내보내기를 마무리하는 중...");
+    Ok(final_paths)
+}
+
+async fn execute_lossless_merge(
+    ctx: &JobContext,
+    ffmpeg_bin: &Path,
+    clips: &[ResolvedExportClip],
+    output_dir: &Path,
+    protected_sources: &HashSet<PathBuf>,
+) -> Result<PathBuf, JobError> {
+    let final_path =
+        build_merged_output_path(output_dir, &clips[0].source_path, false, protected_sources);
+    let ext = resolve_source_extension(&final_path);
+
+    if clips.len() == 1 {
+        let clip = &clips[0];
+        let temp_output = build_part_path(output_dir, ctx.job_id(), 0, &ext);
+        ctx.register_temp_path(temp_output.clone());
+
+        let stage = "무손실 영상 자르기 실행 중...";
+        ctx.report_progress(5, stage);
+        let args = build_lossless_cut_args(
+            &clip.source_path,
+            clip.start_sec,
+            clip.duration_sec(),
+            &temp_output,
+        );
+        run_ffmpeg_with_progress(ctx, ffmpeg_bin, &args, clip.duration_sec(), 5, 95, stage).await?;
+        ctx.check_cancelled()?;
+        ctx.report_progress(98, "출력 파일을 저장하는 중...");
+        commit_output_file(&temp_output, &final_path)?;
+        return Ok(final_path);
+    }
+
+    fs::create_dir_all(ctx.temp_dir()).map_err(|source| JobError::TempIo {
+        path: ctx.temp_dir().to_path_buf(),
+        source,
+    })?;
+
+    let total_duration: f64 = clips.iter().map(ResolvedExportClip::duration_sec).sum();
+    let safe_total = total_duration.max(0.001);
+    let mut completed_duration = 0.0;
+    let mut segment_paths = Vec::with_capacity(clips.len());
+    let total_clips = clips.len();
+
+    for (idx, clip) in clips.iter().enumerate() {
+        ctx.check_cancelled()?;
+        let seg_path = ctx.temp_dir().join(format!("seg_{idx:03}.{ext}"));
+        let stage = format!("무손실 컷 구간 추출 중 ({}/{total_clips})...", idx + 1);
+        let start_pct = (5.0 + (completed_duration / safe_total) * 65.0).round() as u8;
+        let end_pct =
+            (5.0 + ((completed_duration + clip.duration_sec()) / safe_total) * 65.0).round() as u8;
+        ctx.report_progress(start_pct.clamp(5, 70), &stage);
+
+        let args = build_lossless_cut_args(
+            &clip.source_path,
+            clip.start_sec,
+            clip.duration_sec(),
+            &seg_path,
+        );
+        run_ffmpeg_with_progress(
+            ctx,
+            ffmpeg_bin,
+            &args,
+            clip.duration_sec(),
+            start_pct,
+            end_pct,
+            &stage,
+        )
+        .await?;
+
+        completed_duration += clip.duration_sec();
+        segment_paths.push(seg_path);
+    }
+
+    ctx.check_cancelled()?;
+    let concat_list_content = format_concat_demuxer_list(&segment_paths);
+    let list_file = ctx.create_temp_file("concat_list.txt", concat_list_content.as_bytes())?;
+
+    let temp_output = build_part_path(output_dir, ctx.job_id(), 999, &ext);
+    ctx.register_temp_path(temp_output.clone());
+
+    let merge_stage = "무손실 스트림 병합(concat) 실행 중...";
+    ctx.report_progress(72, merge_stage);
+    let concat_args = build_lossless_concat_args(&list_file, &temp_output);
+    run_ffmpeg_with_progress(
+        ctx,
+        ffmpeg_bin,
+        &concat_args,
+        safe_total,
+        72,
+        96,
+        merge_stage,
+    )
+    .await?;
+
+    ctx.check_cancelled()?;
+    ctx.report_progress(98, "병합 파일을 저장하는 중...");
+    commit_output_file(&temp_output, &final_path)?;
+    Ok(final_path)
+}
+
+async fn execute_reencode_merge(
+    ctx: &JobContext,
+    ffmpeg_bin: &Path,
+    clips: &[ResolvedExportClip],
+    output_dir: &Path,
+    protected_sources: &HashSet<PathBuf>,
+) -> Result<PathBuf, JobError> {
+    let final_path =
+        build_merged_output_path(output_dir, &clips[0].source_path, true, protected_sources);
+    let temp_output = build_part_path(output_dir, ctx.job_id(), 0, PRESET_REENCODE_EXTENSION);
+    ctx.register_temp_path(temp_output.clone());
+
+    let total_duration: f64 = clips.iter().map(ResolvedExportClip::duration_sec).sum();
+    let stage = "정밀 재인코딩 병합 중 (MKV / H.264 + Opus)...";
+    ctx.report_progress(5, stage);
+
+    let args = build_reencode_merge_args(clips, &temp_output);
+    run_ffmpeg_with_progress(ctx, ffmpeg_bin, &args, total_duration.max(0.001), 5, 96, stage)
+        .await?;
+
+    ctx.check_cancelled()?;
+    ctx.report_progress(98, "재인코딩 병합 파일을 저장하는 중...");
+    commit_output_file(&temp_output, &final_path)?;
+    Ok(final_path)
+}
+
+fn build_part_path(output_dir: &Path, job_id: &str, index: usize, ext: &str) -> PathBuf {
+    output_dir.join(format!(".videotool_export_{job_id}_{index:03}.part.{ext}"))
+}
+
+fn commit_output_file(temp_output: &Path, final_path: &Path) -> Result<(), JobError> {
+    match fs::rename(temp_output, final_path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            fs::copy(temp_output, final_path).map_err(|source| JobError::TempIo {
+                path: final_path.to_path_buf(),
+                source,
+            })?;
+            let _ = fs::remove_file(temp_output);
+            Ok(())
+        }
+    }
+}
+
+async fn run_ffmpeg_with_progress(
+    ctx: &JobContext,
+    ffmpeg_bin: &Path,
+    args: &[String],
+    expected_duration_sec: f64,
+    start_pct: u8,
+    end_pct: u8,
+    stage: &str,
+) -> Result<(), JobError> {
+    let mut cmd = Command::new(ffmpeg_bin);
+    cmd.args(args);
+
+    let span = f64::from(end_pct.saturating_sub(start_pct));
+    let mut last_pct = start_pct;
+
+    ctx.run_subprocess_with_stdout_lines(cmd, |line| {
+        if expected_duration_sec > 0.0 {
+            if let Some(out_sec) = parse_ffmpeg_progress_sec(line) {
+                let ratio = (out_sec / expected_duration_sec).clamp(0.0, 1.0);
+                let pct = (f64::from(start_pct) + ratio * span).round() as u8;
+                let clamped = pct.min(end_pct);
+                if clamped > last_pct {
+                    last_pct = clamped;
+                    ctx.report_progress(last_pct, stage);
+                }
+            }
+        }
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::{AudioStreamInfo, PlaybackStrategy, ProxyPlan};
+    use tempfile::TempDir;
+
+    fn make_resolved_clip(
+        path: &str,
+        codec: &str,
+        width: u32,
+        height: u32,
+        fps: f64,
+        pix_fmt: Option<&str>,
+        audio: Option<(&str, u32, u32)>,
+        start_sec: f64,
+        end_sec: f64,
+    ) -> ResolvedExportClip {
+        let p = PathBuf::from(path);
+        let file_name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("clip.mp4")
+            .to_string();
+        ResolvedExportClip {
+            source_path: p,
+            metadata: MediaMetadata {
+                id: "m1".to_string(),
+                path: path.to_string(),
+                file_name,
+                file_size_bytes: 1024,
+                container_format: "mov,mp4".to_string(),
+                duration_sec: end_sec.max(10.0),
+                width,
+                height,
+                fps,
+                fps_rational: format!("{fps}/1"),
+                video_codec: codec.to_string(),
+                pixel_format: pix_fmt.map(str::to_string),
+                bitrate_bps: None,
+                has_audio: audio.is_some(),
+                audio_streams: audio
+                    .map(|(ac, sr, ch)| {
+                        vec![AudioStreamInfo {
+                            index: 1,
+                            codec: ac.to_string(),
+                            channels: Some(ch),
+                            sample_rate_hz: Some(sr),
+                            language: None,
+                            title: None,
+                        }]
+                    })
+                    .unwrap_or_default(),
+                keyframe_timestamps_sec: Vec::new(),
+                keyframes_loaded: false,
+                playback_strategy: PlaybackStrategy::Direct,
+                proxy_plan: ProxyPlan::None,
+                playback_notice: None,
+                stream_key: "m1".to_string(),
+            },
+            start_sec,
+            end_sec,
+        }
+    }
+
+    #[test]
+    fn compatibility_passes_for_identical_stream_params() {
+        let clips = vec![
+            make_resolved_clip(
+                "a.mp4",
+                "h264",
+                1920,
+                1080,
+                30.0,
+                Some("yuv420p"),
+                Some(("aac", 48000, 2)),
+                0.0,
+                5.0,
+            ),
+            make_resolved_clip(
+                "b.mp4",
+                "h264",
+                1920,
+                1080,
+                30.01,
+                Some("yuv420p"),
+                Some(("aac", 48000, 2)),
+                1.0,
+                4.0,
+            ),
+        ];
+
+        let report = check_stream_compatibility(&clips);
+        assert!(report.compatible);
+        assert!(report.mismatches.is_empty());
+    }
+
+    #[test]
+    fn compatibility_detects_codec_resolution_fps_pixfmt_and_audio_mismatches() {
+        let clips = vec![
+            make_resolved_clip(
+                "a.mp4",
+                "h264",
+                1920,
+                1080,
+                30.0,
+                Some("yuv420p"),
+                Some(("aac", 48000, 2)),
+                0.0,
+                5.0,
+            ),
+            make_resolved_clip(
+                "b.mkv",
+                "hevc",
+                1280,
+                720,
+                60.0,
+                Some("yuv420p10le"),
+                Some(("opus", 44100, 1)),
+                0.0,
+                3.0,
+            ),
+        ];
+
+        let report = check_stream_compatibility(&clips);
+        assert!(!report.compatible);
+        let fields: Vec<&str> = report.mismatches.iter().map(|m| m.field.as_str()).collect();
+        assert!(fields.contains(&"비디오 코덱"));
+        assert!(fields.contains(&"해상도"));
+        assert!(fields.contains(&"프레임레이트(FPS)"));
+        assert!(fields.contains(&"픽셀 포맷"));
+        assert!(fields.contains(&"오디오 코덱"));
+        assert!(fields.contains(&"오디오 샘플 레이트"));
+        assert!(fields.contains(&"오디오 채널"));
+    }
+
+    #[test]
+    fn compatibility_detects_audio_presence_mismatch() {
+        let clips = vec![
+            make_resolved_clip(
+                "with_audio.mp4",
+                "h264",
+                1280,
+                720,
+                30.0,
+                Some("yuv420p"),
+                Some(("aac", 48000, 2)),
+                0.0,
+                2.0,
+            ),
+            make_resolved_clip(
+                "silent.mp4",
+                "h264",
+                1280,
+                720,
+                30.0,
+                Some("yuv420p"),
+                None,
+                0.0,
+                2.0,
+            ),
+        ];
+
+        let report = check_stream_compatibility(&clips);
+        assert!(!report.compatible);
+        assert_eq!(report.mismatches.len(), 1);
+        assert_eq!(report.mismatches[0].field, "오디오 스트림 유무");
+    }
+
+    #[test]
+    fn builds_preset_01_output_filenames_and_avoids_collisions() {
+        let temp = TempDir::new().expect("temp dir");
+        let protected = HashSet::new();
+
+        let merged_lossless = build_merged_output_path(
+            temp.path(),
+            Path::new("C:\\clips\\intro.mp4"),
+            false,
+            &protected,
+        );
+        assert_eq!(
+            merged_lossless.file_name().and_then(|n| n.to_str()),
+            Some("intro_merged.mp4")
+        );
+
+        let merged_reencode = build_merged_output_path(
+            temp.path(),
+            Path::new("C:\\clips\\intro.mp4"),
+            true,
+            &protected,
+        );
+        assert_eq!(
+            merged_reencode.file_name().and_then(|n| n.to_str()),
+            Some("intro_merged.mkv")
+        );
+
+        fs::write(&merged_lossless, b"existing").expect("create existing");
+        let merged_second = build_merged_output_path(
+            temp.path(),
+            Path::new("C:\\clips\\intro.mp4"),
+            false,
+            &protected,
+        );
+        assert_eq!(
+            merged_second.file_name().and_then(|n| n.to_str()),
+            Some("intro_merged_1.mp4")
+        );
+
+        let reserved = HashSet::new();
+        let cut = build_individual_cut_output_path(
+            temp.path(),
+            Path::new("C:\\clips\\stream.mkv"),
+            3,
+            false,
+            &reserved,
+            &protected,
+        );
+        assert_eq!(
+            cut.file_name().and_then(|n| n.to_str()),
+            Some("stream_cut_003.mkv")
+        );
+    }
+
+    #[test]
+    fn builds_lossless_and_reencode_preset_01_ffmpeg_args() {
+        let cut_args = build_lossless_cut_args(
+            Path::new("in.mp4"),
+            1.5,
+            3.25,
+            Path::new("out.mp4"),
+        );
+        assert!(cut_args.windows(2).any(|w| w == ["-c", "copy"]));
+        assert!(cut_args.windows(2).any(|w| w == ["-ss", "1.500000"]));
+        assert!(cut_args.windows(2).any(|w| w == ["-t", "3.250000"]));
+
+        let list = format_concat_demuxer_list(&[
+            PathBuf::from(r"C:\tmp\a's.mp4"),
+            PathBuf::from(r"C:\tmp\b.mp4"),
+        ]);
+        assert!(list.contains("file 'C:/tmp/a'\\''s.mp4'"));
+        assert!(list.contains("file 'C:/tmp/b.mp4'"));
+
+        let concat_args =
+            build_lossless_concat_args(Path::new("list.txt"), Path::new("merged.mp4"));
+        assert!(concat_args.windows(2).any(|w| w == ["-f", "concat"]));
+        assert!(concat_args.windows(2).any(|w| w == ["-safe", "0"]));
+        assert!(concat_args.windows(2).any(|w| w == ["-c", "copy"]));
+
+        let clips = vec![
+            make_resolved_clip(
+                "a.mp4",
+                "h264",
+                1280,
+                720,
+                30.0,
+                Some("yuv420p"),
+                Some(("aac", 48000, 2)),
+                0.5,
+                2.5,
+            ),
+            make_resolved_clip(
+                "b.mkv",
+                "hevc",
+                640,
+                360,
+                24.0,
+                Some("yuv420p10le"),
+                None,
+                0.0,
+                2.0,
+            ),
+        ];
+
+        let reencode_args = build_reencode_merge_args(&clips, Path::new("merged.mkv"));
+        assert!(reencode_args.windows(2).any(|w| w == ["-c:v", "libx264"]));
+        assert!(reencode_args.windows(2).any(|w| w == ["-crf", "21"]));
+        assert!(reencode_args.windows(2).any(|w| w == ["-preset", "fast"]));
+        assert!(reencode_args.windows(2).any(|w| w == ["-pix_fmt", "yuv420p"]));
+        assert!(reencode_args.windows(2).any(|w| w == ["-c:a", "libopus"]));
+        assert!(reencode_args.windows(2).any(|w| w == ["-b:a", "96k"]));
+        assert!(reencode_args.windows(2).any(|w| w == ["-f", "matroska"]));
+        assert!(!reencode_args.iter().any(|a| a == "-movflags"));
+        let fc_idx = reencode_args
+            .iter()
+            .position(|a| a == "-filter_complex")
+            .expect("filter_complex present");
+        let fc = &reencode_args[fc_idx + 1];
+        assert!(fc.contains("anullsrc=channel_layout=stereo:sample_rate=48000"));
+        assert!(fc.contains("concat=n=2:v=1:a=1[vout][aout]"));
+    }
+}

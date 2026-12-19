@@ -13,12 +13,22 @@ import {
   formatTimecode,
 } from "../utils/timecode";
 
+export interface TimelineCanvasClipOverlay {
+  id: string;
+  startSec: number;
+  endSec: number;
+  selected: boolean;
+}
+
 export interface TimelineCanvasProps {
   durationSec: number;
   currentTime: number;
   fps: number;
   fileName?: string;
   keyframeTimestampsSec: number[];
+  markInSec?: number | null;
+  markOutSec?: number | null;
+  clipOverlays?: TimelineCanvasClipOverlay[];
   disabled?: boolean;
   onSeek: (timeSec: number) => void;
 }
@@ -33,6 +43,9 @@ export function TimelineCanvas({
   fps,
   fileName,
   keyframeTimestampsSec,
+  markInSec = null,
+  markOutSec = null,
+  clipOverlays = [],
   disabled = false,
   onSeek,
 }: TimelineCanvasProps) {
@@ -288,6 +301,53 @@ export function TimelineCanvas({
     ctx.fillStyle = "rgba(59, 130, 246, 0.22)";
     ctx.fillRect(trackLeft + 1, trackTop + 1, Math.max(0, playheadX - trackLeft - 1), trackHeight - 2);
 
+    // 현재 미디어의 타임라인 컷 클립 구간 표시
+    for (const clip of clipOverlays) {
+      const cStart = Math.max(0, Math.min(durationSec, clip.startSec));
+      const cEnd = Math.max(cStart, Math.min(durationSec, clip.endSec));
+      const x1 = trackLeft + (cStart / durationSec) * trackWidth;
+      const x2 = trackLeft + (cEnd / durationSec) * trackWidth;
+      const w = Math.max(2, x2 - x1);
+      ctx.fillStyle = clip.selected
+        ? "rgba(37, 99, 235, 0.35)"
+        : "rgba(100, 116, 139, 0.22)";
+      ctx.fillRect(x1, trackTop + 1, w, trackHeight - 2);
+      ctx.strokeStyle = clip.selected ? "#60a5fa" : "#64748b";
+      ctx.lineWidth = clip.selected ? 1.5 : 1;
+      ctx.strokeRect(x1 + 0.5, trackTop + 1.5, Math.max(1, w - 1), trackHeight - 3);
+    }
+
+    // In / Out 지정 구간 및 마커 표시
+    if (markInSec !== null || markOutSec !== null) {
+      const rangeStart = Math.max(0, Math.min(durationSec, markInSec ?? 0));
+      const rangeEnd = Math.max(0, Math.min(durationSec, markOutSec ?? durationSec));
+      if (rangeEnd > rangeStart) {
+        const rx1 = trackLeft + (rangeStart / durationSec) * trackWidth;
+        const rx2 = trackLeft + (rangeEnd / durationSec) * trackWidth;
+        ctx.fillStyle = "rgba(16, 185, 129, 0.24)";
+        ctx.fillRect(rx1, trackTop + 1, Math.max(1, rx2 - rx1), trackHeight - 2);
+      }
+
+      if (markInSec !== null) {
+        const inX = Math.round(trackLeft + (Math.max(0, Math.min(durationSec, markInSec)) / durationSec) * trackWidth) + 0.5;
+        ctx.strokeStyle = "#10b981";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(inX, trackTop);
+        ctx.lineTo(inX, trackTop + trackHeight);
+        ctx.stroke();
+      }
+      if (markOutSec !== null) {
+        const outX = Math.round(trackLeft + (Math.max(0, Math.min(durationSec, markOutSec)) / durationSec) * trackWidth) + 0.5;
+        ctx.strokeStyle = "#f59e0b";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(outX, trackTop);
+        ctx.lineTo(outX, trackTop + trackHeight);
+        ctx.stroke();
+      }
+    }
+
     // 트랙 라벨
     if (fileName) {
       ctx.save();
@@ -354,12 +414,15 @@ export function TimelineCanvas({
     }
   }, [
     canvasWidth,
+    clipOverlays,
     currentTime,
     durationSec,
     fileName,
     fps,
     isScrubbing,
     keyframeTimestampsSec,
+    markInSec,
+    markOutSec,
   ]);
 
   const timecodeText = formatTimecode(currentTime, fps);

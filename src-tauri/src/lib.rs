@@ -83,6 +83,8 @@ pub fn run() {
             commands::media::remove_media_item,
             commands::media::probe_media_keyframes,
             commands::media::prepare_media_proxy,
+            commands::media::check_export_compatibility,
+            commands::media::start_export_job,
         ])
         .run(tauri::generate_context!())
         .expect("error while running videotool application");

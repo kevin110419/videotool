@@ -2,8 +2,8 @@ use crate::commands::jobs::{map_job_error, TauriJobEventSink};
 use crate::commands::IpcResponse;
 use crate::jobs::{JobEventSink, JobKind, JobSnapshot};
 use crate::media::{
-    downloader, ffprobe, proxy, resolve_ffmpeg_tools, FfmpegTools, MediaError, MediaMetadata,
-    PlaybackStrategy, ProxyPlan,
+    downloader, export, ffprobe, proxy, resolve_ffmpeg_tools, FfmpegTools, MediaError,
+    MediaMetadata, PlaybackStrategy, ProxyPlan,
 };
 use crate::AppState;
 use serde::Serialize;
@@ -15,6 +15,7 @@ use tauri::{AppHandle, Emitter, State};
 
 pub const MEDIA_UPDATED_EVENT: &str = "media://updated";
 pub const FFMPEG_READY_EVENT: &str = "media://ffmpeg-ready";
+pub const EXPORT_COMPLETED_EVENT: &str = "media://export-completed";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,6 +58,7 @@ fn map_media_error<T: Serialize>(err: MediaError) -> IpcResponse<T> {
         MediaError::FfprobeParse(_) => "FFPROBE_PARSE_FAILED",
         MediaError::NoVideoStream(_) => "MEDIA_NO_VIDEO_STREAM",
         MediaError::MediaNotFound(_) => "MEDIA_NOT_FOUND",
+        MediaError::InvalidExportInput(_) => "EXPORT_INVALID_INPUT",
     };
     IpcResponse::err(code, err.to_string(), None)
 }
@@ -310,6 +312,97 @@ pub fn prepare_media_proxy(
                     let _ = app.emit(MEDIA_UPDATED_EVENT, updated);
                 }
 
+                Ok(())
+            })
+        });
+
+    match result {
+        Ok(handle) => IpcResponse::ok(handle.initial_snapshot),
+        Err(err) => map_job_error(err),
+    }
+}
+
+#[tauri::command]
+pub fn check_export_compatibility(
+    state: State<'_, AppState>,
+    clips: Vec<export::ExportCutClip>,
+) -> IpcResponse<export::CompatibilityReport> {
+    let resolved = match export::resolve_export_clips(&state.media_registry, &clips) {
+        Ok(resolved) => resolved,
+        Err(err) => return map_media_error(err),
+    };
+
+    IpcResponse::ok(export::check_stream_compatibility(&resolved))
+}
+
+#[tauri::command]
+pub fn start_export_job(
+    state: State<'_, AppState>,
+    app: AppHandle,
+    on_event: Channel<JobSnapshot>,
+    request: export::ExportRequest,
+) -> IpcResponse<JobSnapshot> {
+    let output_dir_trimmed = request.output_dir.trim();
+    if output_dir_trimmed.is_empty() {
+        return map_media_error(MediaError::InvalidExportInput(
+            "내보내기 저장 폴더를 선택해 주세요.".to_string(),
+        ));
+    }
+
+    let resolved = match export::resolve_export_clips(&state.media_registry, &request.clips) {
+        Ok(resolved) => resolved,
+        Err(err) => return map_media_error(err),
+    };
+
+    let tools = match resolve_tools_from_state(&state) {
+        Ok(tools) => tools,
+        Err(err) => return map_media_error(err),
+    };
+
+    let use_reencode = if request.mode == export::ExportMode::Merge {
+        let compat = export::check_stream_compatibility(&resolved);
+        if !compat.compatible {
+            if !request.allow_reencode {
+                return IpcResponse::err(
+                    "EXPORT_INCOMPATIBLE_STREAMS",
+                    compat.summary,
+                    None,
+                );
+            }
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    let sink: Arc<dyn JobEventSink> = Arc::new(TauriJobEventSink {
+        app: app.clone(),
+        channel: on_event,
+    });
+    let output_dir = PathBuf::from(output_dir_trimmed);
+    let mode = request.mode;
+    let job_name = match (mode, use_reencode) {
+        (export::ExportMode::Merge, false) => "무손실 영상 병합 내보내기",
+        (export::ExportMode::Merge, true) => "정밀 재인코딩 영상 병합 내보내기 (MKV)",
+        (export::ExportMode::IndividualCuts, _) => "개별 컷 일괄 내보내기",
+    };
+
+    let result = state
+        .job_runner
+        .start_job(job_name, JobKind::General, sink, move |ctx| {
+            Box::pin(async move {
+                let completed = export::run_export_with_job(
+                    &ctx,
+                    &tools.ffmpeg,
+                    &resolved,
+                    mode,
+                    &output_dir,
+                    use_reencode,
+                )
+                .await?;
+                let _ = app.emit(EXPORT_COMPLETED_EVENT, completed);
                 Ok(())
             })
         });

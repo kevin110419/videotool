@@ -12,6 +12,7 @@ import {
   removeMediaItem,
 } from "../services/media";
 import { useJobStore } from "./jobStore";
+import { useTimelineStore } from "./timelineStore";
 import type {
   FfmpegStatus,
   MediaLoadFailure,
@@ -232,6 +233,10 @@ export const useMediaStore = create<MediaStoreState>()(
           }
         });
 
+        if (result.loaded.length > 0) {
+          useTimelineStore.getState().ensureMediaOnTimeline(result.loaded);
+        }
+
         for (const item of result.loaded) {
           if (!item.keyframesLoaded) {
             void get().probeKeyframes(item.id);
@@ -319,6 +324,8 @@ export const useMediaStore = create<MediaStoreState>()(
           state.isPlaying = false;
         }
       });
+
+      useTimelineStore.getState().removeClipsForMedia(mediaId);
     },
 
     applyMediaUpdate: (metadata) =>
