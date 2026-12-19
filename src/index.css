@@ -39,4 +39,19 @@
     border-radius: var(--progress-bar-radius);
     transition: inline-size 0.2s ease-out;
   }
+
+  .filename-ellipsis {
+    display: flex;
+    white-space: nowrap;
+    min-inline-size: 0;
+  }
+
+  .filename-ellipsis > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .timeline-surface {
+    contain: layout style paint;
+  }
 }

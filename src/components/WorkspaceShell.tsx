@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { useAppStore } from "../stores/appStore";
 import { useJobStore } from "../stores/jobStore";
 import type { WorkspaceId } from "../types/ipc";
+import { EditWorkspace } from "./EditWorkspace";
 import { JobStatusBar } from "./JobStatusBar";
 
 interface WorkspaceDefinition {
@@ -79,7 +80,7 @@ export function WorkspaceShell() {
             videotool
           </h1>
           <span className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-xs font-mono text-zinc-300">
-            {bootstrap?.appVersion ?? "v0.1.0"}
+            {bootstrap?.appVersion ?? "v0.2.0"}
           </span>
         </div>
 
@@ -99,7 +100,7 @@ export function WorkspaceShell() {
         </Tabs.List>
       </header>
 
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-6">
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 p-6">
         {error && (
           <div
             role="alert"
@@ -132,13 +133,17 @@ export function WorkspaceShell() {
             value={workspace.id}
             className="focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
           >
-            <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
-              <h2 className="text-lg font-semibold text-zinc-50">
-                {workspace.heading}
-              </h2>
-              <p className="mt-2 text-sm text-zinc-300">{workspace.summary}</p>
-              <p className="mt-3 text-xs text-zinc-400">{workspace.nextPhase}</p>
-            </section>
+            {workspace.id === "edit" ? (
+              <EditWorkspace />
+            ) : (
+              <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
+                <h2 className="text-lg font-semibold text-zinc-50">
+                  {workspace.heading}
+                </h2>
+                <p className="mt-2 text-sm text-zinc-300">{workspace.summary}</p>
+                <p className="mt-3 text-xs text-zinc-400">{workspace.nextPhase}</p>
+              </section>
+            )}
           </Tabs.Content>
         ))}
 

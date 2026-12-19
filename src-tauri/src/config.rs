@@ -110,11 +110,18 @@ impl Default for WhisperConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaConfig {
+    pub ffmpeg_dir: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
     pub schema_version: u32,
     pub general: GeneralConfig,
+    pub media: MediaConfig,
     pub vad: VadConfig,
     pub whisper: WhisperConfig,
 }
@@ -124,6 +131,7 @@ impl Default for AppConfig {
         Self {
             schema_version: CONFIG_SCHEMA_VERSION,
             general: GeneralConfig::default(),
+            media: MediaConfig::default(),
             vad: VadConfig::default(),
             whisper: WhisperConfig::default(),
         }
@@ -248,6 +256,22 @@ fn parse_and_validate(root: &toml::map::Map<String, Value>) -> (AppConfig, Vec<S
         notes.push("[general] 섹션이 누락되어 기본값으로 복구했습니다.".to_string());
     }
 
+    if let Some(media_val) = root.get("media") {
+        if let Some(media) = media_val.as_table() {
+            if let Some(dir_val) = media.get("ffmpeg_dir") {
+                match dir_val.as_str() {
+                    Some(dir) => config.media.ffmpeg_dir = dir.trim().to_string(),
+                    None => notes.push(
+                        "media.ffmpeg_dir 값이 문자열이 아니어서 기본값(\"\")으로 복구했습니다."
+                            .to_string(),
+                    ),
+                }
+            }
+        } else {
+            notes.push("[media] 섹션 형식이 올바르지 않아 기본값으로 복구했습니다.".to_string());
+        }
+    }
+
     if let Some(vad) = root.get("vad").and_then(Value::as_table) {
         match extract_number(vad.get("threshold")) {
             Some(v) if (VAD_THRESHOLD_MIN..=VAD_THRESHOLD_MAX).contains(&v) => {
@@ -321,6 +345,11 @@ fn write_config_file(path: &Path, config: &AppConfig) -> Result<(), ConfigError>
 }
 
 pub fn render_config_toml(config: &AppConfig) -> String {
+    let escaped_ffmpeg_dir = config
+        .media
+        .ffmpeg_dir
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
     format!(
         r#"# videotool 내장 설정 파일 (config.toml)
 # 메모장 등 일반 텍스트 편집기로 직접 수정할 수 있습니다.
@@ -331,6 +360,10 @@ schema_version = {schema_version}
 [general]
 # 기본 시작 작업 영역: "edit" | "stt" | "translate"
 default_workspace = "{default_workspace}"
+
+[media]
+# FFmpeg / FFprobe 디렉터리 경로 (비어 있으면 runtimes/ffmpeg 또는 시스템 PATH 자동 탐색)
+ffmpeg_dir = "{ffmpeg_dir}"
 
 [vad]
 # 음성 활동 감지(VAD) 임계값 (0.05 ~ 0.95)
@@ -346,6 +379,7 @@ beam_size = {beam_size}
 "#,
         schema_version = config.schema_version,
         default_workspace = config.general.default_workspace.as_str(),
+        ffmpeg_dir = escaped_ffmpeg_dir,
         threshold = config.vad.threshold,
         min_silence_ms = config.vad.min_silence_ms,
         threads = config.whisper.threads,
@@ -469,5 +503,63 @@ beam_size = 8
         let reloaded = load_or_init_config(&path).expect("reload repaired");
         assert!(!reloaded.recovered);
         assert_eq!(reloaded.config, result.config);
+    }
+
+    #[test]
+    fn loads_and_recovers_optional_media_ffmpeg_dir_setting() {
+        let temp = TempDir::new().expect("temp dir");
+        let path = temp.path().join("config.toml");
+
+        fs::write(
+            &path,
+            r#"
+schema_version = 1
+
+[general]
+default_workspace = "edit"
+
+[media]
+ffmpeg_dir = "C:\\tools\\ffmpeg"
+
+[vad]
+threshold = 0.5
+min_silence_ms = 500
+
+[whisper]
+threads = 0
+beam_size = 5
+"#,
+        )
+        .expect("write media config");
+
+        let valid = load_or_init_config(&path).expect("load valid media config");
+        assert!(!valid.recovered);
+        assert_eq!(valid.config.media.ffmpeg_dir, r"C:\tools\ffmpeg");
+
+        fs::write(
+            &path,
+            r#"
+schema_version = 1
+
+[general]
+default_workspace = "edit"
+
+[media]
+ffmpeg_dir = 12345
+
+[vad]
+threshold = 0.5
+min_silence_ms = 500
+
+[whisper]
+threads = 0
+beam_size = 5
+"#,
+        )
+        .expect("write invalid media config");
+
+        let repaired = load_or_init_config(&path).expect("recover invalid media config");
+        assert!(repaired.recovered);
+        assert_eq!(repaired.config.media.ffmpeg_dir, "");
     }
 }

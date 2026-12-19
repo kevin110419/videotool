@@ -1,0 +1,393 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react";
+import {
+  computeFrameStepTime,
+  computeRulerInterval,
+  formatRulerLabel,
+  formatTimecode,
+} from "../utils/timecode";
+
+export interface TimelineCanvasProps {
+  durationSec: number;
+  currentTime: number;
+  fps: number;
+  fileName?: string;
+  keyframeTimestampsSec: number[];
+  disabled?: boolean;
+  onSeek: (timeSec: number) => void;
+}
+
+const TIMELINE_HEIGHT = 96;
+const RULER_HEIGHT = 30;
+const HORIZONTAL_PADDING = 12;
+
+export function TimelineCanvas({
+  durationSec,
+  currentTime,
+  fps,
+  fileName,
+  keyframeTimestampsSec,
+  disabled = false,
+  onSeek,
+}: TimelineCanvasProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [canvasWidth, setCanvasWidth] = useState(640);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+
+  const pendingSeekRef = useRef<number | null>(null);
+  const rafSeekRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) {
+      return;
+    }
+
+    const updateWidth = () => {
+      const next = Math.max(240, Math.floor(el.clientWidth));
+      setCanvasWidth((prev) => (prev === next ? prev : next));
+    };
+
+    updateWidth();
+    if (typeof ResizeObserver === "undefined") {
+      return;
+    }
+
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (rafSeekRef.current !== null) {
+        cancelAnimationFrame(rafSeekRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleSeek = useCallback(
+    (timeSec: number, immediate = false) => {
+      const safeDuration = durationSec > 0 ? durationSec : 0;
+      const clamped = Math.max(0, Math.min(safeDuration, timeSec));
+
+      if (immediate) {
+        pendingSeekRef.current = null;
+        if (rafSeekRef.current !== null) {
+          cancelAnimationFrame(rafSeekRef.current);
+          rafSeekRef.current = null;
+        }
+        onSeek(clamped);
+        return;
+      }
+
+      pendingSeekRef.current = clamped;
+      if (rafSeekRef.current === null) {
+        rafSeekRef.current = requestAnimationFrame(() => {
+          rafSeekRef.current = null;
+          if (pendingSeekRef.current !== null) {
+            const target = pendingSeekRef.current;
+            pendingSeekRef.current = null;
+            onSeek(target);
+          }
+        });
+      }
+    },
+    [durationSec, onSeek],
+  );
+
+  const clientXToTime = useCallback(
+    (clientX: number): number => {
+      const canvas = canvasRef.current;
+      if (!canvas || durationSec <= 0) {
+        return 0;
+      }
+      const rect = canvas.getBoundingClientRect();
+      const trackWidth = Math.max(1, rect.width - HORIZONTAL_PADDING * 2);
+      const ratio = (clientX - rect.left - HORIZONTAL_PADDING) / trackWidth;
+      return Math.max(0, Math.min(1, ratio)) * durationSec;
+    },
+    [durationSec],
+  );
+
+  const handlePointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (disabled || durationSec <= 0) {
+      return;
+    }
+    e.currentTarget.focus();
+    if (typeof e.currentTarget.setPointerCapture === "function") {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // 합성 이벤트(테스트 환경)에서는 포인터 캡처 생략
+      }
+    }
+    setIsScrubbing(true);
+    scheduleSeek(clientXToTime(e.clientX), true);
+  };
+
+  const handlePointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (!isScrubbing || disabled || durationSec <= 0) {
+      return;
+    }
+    scheduleSeek(clientXToTime(e.clientX), false);
+  };
+
+  const handlePointerEnd = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (!isScrubbing) {
+      return;
+    }
+    if (typeof e.currentTarget.releasePointerCapture === "function") {
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // 무시
+      }
+    }
+    setIsScrubbing(false);
+    scheduleSeek(clientXToTime(e.clientX), true);
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLCanvasElement>) => {
+    if (disabled || durationSec <= 0) {
+      return;
+    }
+
+    let nextTime: number | null = null;
+    if (e.key === "ArrowLeft") {
+      nextTime = e.shiftKey
+        ? Math.max(0, currentTime - 1)
+        : computeFrameStepTime(currentTime, durationSec, fps, -1);
+    } else if (e.key === "ArrowRight") {
+      nextTime = e.shiftKey
+        ? Math.min(durationSec, currentTime + 1)
+        : computeFrameStepTime(currentTime, durationSec, fps, 1);
+    } else if (e.key === "PageDown") {
+      nextTime = Math.max(0, currentTime - 5);
+    } else if (e.key === "PageUp") {
+      nextTime = Math.min(durationSec, currentTime + 5);
+    } else if (e.key === "Home") {
+      nextTime = 0;
+    } else if (e.key === "End") {
+      nextTime = durationSec;
+    }
+
+    if (nextTime !== null) {
+      e.preventDefault();
+      scheduleSeek(nextTime, true);
+    }
+  };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      return;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      return;
+    }
+
+    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const width = canvasWidth;
+    const height = TIMELINE_HEIGHT;
+
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // 배경
+    ctx.fillStyle = "#09090b";
+    ctx.fillRect(0, 0, width, height);
+
+    // 눈금 헤더 배경
+    ctx.fillStyle = "#18181b";
+    ctx.fillRect(0, 0, width, RULER_HEIGHT);
+
+    // 헤더 하단 구분선
+    ctx.strokeStyle = "#27272a";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, RULER_HEIGHT + 0.5);
+    ctx.lineTo(width, RULER_HEIGHT + 0.5);
+    ctx.stroke();
+
+    const trackLeft = HORIZONTAL_PADDING;
+    const trackWidth = Math.max(1, width - HORIZONTAL_PADDING * 2);
+
+    if (durationSec <= 0) {
+      ctx.fillStyle = "#71717a";
+      ctx.font = "12px ui-sans-serif, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(
+        "동영상을 불러오면 타임라인 눈금과 재생 헤드가 표시됩니다.",
+        width / 2,
+        RULER_HEIGHT + (height - RULER_HEIGHT) / 2,
+      );
+      return;
+    }
+
+    // 시간 눈금(Major / Minor)
+    const { majorSec, minorSec } = computeRulerInterval(durationSec, trackWidth);
+    const includeHours = durationSec >= 3600;
+    const includeTenths = majorSec < 1;
+
+    ctx.strokeStyle = "#3f3f46";
+    ctx.lineWidth = 1;
+    const minorCount = Math.min(2000, Math.floor(durationSec / minorSec));
+    for (let i = 0; i <= minorCount; i += 1) {
+      const sec = i * minorSec;
+      const x = Math.round(trackLeft + (sec / durationSec) * trackWidth) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(x, RULER_HEIGHT - 6);
+      ctx.lineTo(x, RULER_HEIGHT);
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = "#71717a";
+    ctx.fillStyle = "#a1a1aa";
+    ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+
+    const majorCount = Math.min(400, Math.floor(durationSec / majorSec));
+    for (let i = 0; i <= majorCount; i += 1) {
+      const sec = i * majorSec;
+      const x = Math.round(trackLeft + (sec / durationSec) * trackWidth) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(x, RULER_HEIGHT - 12);
+      ctx.lineTo(x, RULER_HEIGHT);
+      ctx.stroke();
+
+      const label = formatRulerLabel(sec, includeHours, includeTenths);
+      const labelX = Math.min(width - 56, Math.max(4, x + 3));
+      ctx.fillText(label, labelX, 4);
+    }
+
+    // 비디오 클립 트랙 바
+    const trackTop = RULER_HEIGHT + 12;
+    const trackHeight = height - trackTop - 12;
+    ctx.fillStyle = "#1e293b";
+    ctx.fillRect(trackLeft, trackTop, trackWidth, trackHeight);
+    ctx.strokeStyle = "#334155";
+    ctx.strokeRect(trackLeft + 0.5, trackTop + 0.5, trackWidth - 1, trackHeight - 1);
+
+    // 경과 구간 하이라이트
+    const clampedRatio = Math.max(0, Math.min(1, currentTime / durationSec));
+    const playheadX = trackLeft + clampedRatio * trackWidth;
+    ctx.fillStyle = "rgba(59, 130, 246, 0.22)";
+    ctx.fillRect(trackLeft + 1, trackTop + 1, Math.max(0, playheadX - trackLeft - 1), trackHeight - 2);
+
+    // 트랙 라벨
+    if (fileName) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(trackLeft + 6, trackTop, Math.max(0, trackWidth - 12), trackHeight);
+      ctx.clip();
+      ctx.fillStyle = "#cbd5e1";
+      ctx.font = "12px ui-sans-serif, system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(fileName, trackLeft + 8, trackTop + trackHeight / 2);
+      ctx.restore();
+    }
+
+    // 키프레임 눈금 (최대 800개 간격 샘플링으로 장시간 영상에서도 60fps 유지)
+    if (keyframeTimestampsSec.length > 0) {
+      const stride = Math.max(1, Math.ceil(keyframeTimestampsSec.length / 800));
+      ctx.strokeStyle = "rgba(250, 204, 21, 0.65)";
+      ctx.lineWidth = 1;
+      for (let i = 0; i < keyframeTimestampsSec.length; i += stride) {
+        const kf = keyframeTimestampsSec[i];
+        if (kf < 0 || kf > durationSec) {
+          continue;
+        }
+        const kx = Math.round(trackLeft + (kf / durationSec) * trackWidth) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(kx, trackTop + trackHeight - 7);
+        ctx.lineTo(kx, trackTop + trackHeight - 1);
+        ctx.stroke();
+      }
+    }
+
+    // 재생 헤드 라인 + 상단 핸들
+    const headX = Math.round(playheadX) + 0.5;
+    ctx.strokeStyle = "#60a5fa";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(headX, RULER_HEIGHT - 4);
+    ctx.lineTo(headX, height - 4);
+    ctx.stroke();
+
+    ctx.fillStyle = "#3b82f6";
+    ctx.beginPath();
+    ctx.moveTo(headX - 6, RULER_HEIGHT - 12);
+    ctx.lineTo(headX + 6, RULER_HEIGHT - 12);
+    ctx.lineTo(headX, RULER_HEIGHT - 2);
+    ctx.closePath();
+    ctx.fill();
+
+    // 스크러빙 중 플로팅 타임코드 배지
+    if (isScrubbing) {
+      const tc = formatTimecode(currentTime, fps);
+      ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const badgeW = 88;
+      const badgeH = 20;
+      const badgeX = Math.max(4, Math.min(width - badgeW - 4, headX - badgeW / 2));
+      const badgeY = 4;
+      ctx.fillStyle = "#1d4ed8";
+      ctx.fillRect(badgeX, badgeY, badgeW, badgeH);
+      ctx.fillStyle = "#eff6ff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(tc, badgeX + badgeW / 2, badgeY + badgeH / 2);
+    }
+  }, [
+    canvasWidth,
+    currentTime,
+    durationSec,
+    fileName,
+    fps,
+    isScrubbing,
+    keyframeTimestampsSec,
+  ]);
+
+  const timecodeText = formatTimecode(currentTime, fps);
+  const durationText = formatTimecode(durationSec, fps);
+
+  return (
+    <div
+      ref={containerRef}
+      className="timeline-surface overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950"
+    >
+      <canvas
+        ref={canvasRef}
+        role="slider"
+        tabIndex={disabled || durationSec <= 0 ? -1 : 0}
+        aria-label="타임라인 재생 위치"
+        aria-valuemin={0}
+        aria-valuemax={Number(durationSec.toFixed(3))}
+        aria-valuenow={Number(currentTime.toFixed(3))}
+        aria-valuetext={`${timecodeText} / ${durationText}`}
+        aria-disabled={disabled || durationSec <= 0}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
+        onKeyDown={handleKeyDown}
+        style={{ width: "100%", height: `${TIMELINE_HEIGHT}px`, touchAction: "pan-y" }}
+        className="block cursor-ew-resize select-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-400"
+      />
+    </div>
+  );
+}

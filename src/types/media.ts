@@ -1,0 +1,63 @@
+export interface AudioStreamInfo {
+  index: number;
+  codec: string;
+  channels?: number;
+  sampleRateHz?: number;
+  language?: string;
+  title?: string;
+}
+
+export type PlaybackStrategy = "direct" | "needs_proxy" | "proxy_ready";
+
+export type ProxyPlan =
+  | "none"
+  | "remux_only"
+  | "remux_audio_aac"
+  | "transcode_h264";
+
+export interface MediaMetadata {
+  id: string;
+  path: string;
+  fileName: string;
+  fileSizeBytes: number;
+  containerFormat: string;
+  durationSec: number;
+  width: number;
+  height: number;
+  fps: number;
+  fpsRational: string;
+  videoCodec: string;
+  pixelFormat?: string;
+  bitrateBps?: number;
+  hasAudio: boolean;
+  audioStreams: AudioStreamInfo[];
+  keyframeTimestampsSec: number[];
+  keyframesLoaded: boolean;
+  playbackStrategy: PlaybackStrategy;
+  proxyPlan: ProxyPlan;
+  playbackNotice?: string;
+  streamKey: string;
+}
+
+export interface MediaLoadFailure {
+  path: string;
+  message: string;
+}
+
+import type { JobSnapshot } from "./jobs";
+
+export interface FfmpegStatus {
+  available: boolean;
+  ffmpegPath?: string;
+  ffprobePath?: string;
+}
+
+export interface EnsureFfmpegResult {
+  alreadyAvailable: boolean;
+  job?: JobSnapshot | null;
+}
+
+export interface LoadMediaResult {
+  loaded: MediaMetadata[];
+  failures: MediaLoadFailure[];
+}

@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use thiserror::Error;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio::task::JoinHandle;
@@ -275,6 +276,130 @@ impl JobContext {
                         "하위 프로세스가 오류 코드로 종료되었습니다: {exit}"
                     ))),
                     Err(err) => Err(JobError::Subprocess(err.to_string())),
+                }
+            }
+        };
+
+        if let Some(pid) = pid {
+            let mut guard = self
+                .resources
+                .tracked_pids
+                .lock()
+                .expect("tracked_pids poisoned");
+            guard.retain(|&tracked| tracked != pid);
+        }
+
+        wait_result
+    }
+
+    /// 하위 프로세스의 stdout 줄을 실시간 처리하며 실행한다(FFmpeg 진행률 파싱 등).
+    /// 취소 시 프로세스 트리 전체를 종료하고 회수한다.
+    pub async fn run_subprocess_with_stdout_lines<F>(
+        &self,
+        mut command: Command,
+        mut on_line: F,
+    ) -> Result<(), JobError>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.check_cancelled()?;
+
+        command.stdin(Stdio::null());
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::piped());
+        configure_command_for_tree_kill(&mut command);
+
+        let mut child = command
+            .spawn()
+            .map_err(|err| JobError::Subprocess(err.to_string()))?;
+        let pid = child.id();
+
+        if let Some(pid) = pid {
+            let mut guard = self
+                .resources
+                .tracked_pids
+                .lock()
+                .expect("tracked_pids poisoned");
+            guard.push(pid);
+        }
+
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| JobError::Subprocess("하위 프로세스 stdout을 열 수 없습니다.".to_string()))?;
+        let stderr = child.stderr.take();
+
+        // stderr 파이프 버퍼가 가득 차서 데드락이 나지 않도록 별도 태스크로 끝부분만 수집한다.
+        let stderr_task = tokio::spawn(async move {
+            let mut collected = Vec::new();
+            if let Some(mut err_stream) = stderr {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = err_stream.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    collected.extend_from_slice(&buf[..n]);
+                    if collected.len() > 8192 {
+                        let excess = collected.len() - 8192;
+                        collected.drain(..excess);
+                    }
+                }
+            }
+            String::from_utf8_lossy(&collected).trim().to_string()
+        });
+
+        let mut lines = BufReader::new(stdout).lines();
+        let mut cancelled = false;
+
+        loop {
+            tokio::select! {
+                _ = self.cancel_token.cancelled() => {
+                    cancelled = true;
+                    break;
+                }
+                next = lines.next_line() => {
+                    match next {
+                        Ok(Some(line)) => on_line(&line),
+                        Ok(None) => break,
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+
+        let wait_result = if cancelled {
+            if let Some(pid) = pid {
+                let _ = terminate_process_tree(pid);
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            stderr_task.abort();
+            Err(JobError::Cancelled)
+        } else {
+            tokio::select! {
+                _ = self.cancel_token.cancelled() => {
+                    if let Some(pid) = pid {
+                        let _ = terminate_process_tree(pid);
+                    }
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    stderr_task.abort();
+                    Err(JobError::Cancelled)
+                }
+                status = child.wait() => {
+                    let stderr_tail = stderr_task.await.unwrap_or_default();
+                    match status {
+                        Ok(exit) if exit.success() => Ok(()),
+                        Ok(exit) => {
+                            let detail = if stderr_tail.is_empty() {
+                                format!("하위 프로세스가 오류 코드로 종료되었습니다: {exit}")
+                            } else {
+                                format!("하위 프로세스가 오류 코드로 종료되었습니다 ({exit}): {stderr_tail}")
+                            };
+                            Err(JobError::Subprocess(detail))
+                        }
+                        Err(err) => Err(JobError::Subprocess(err.to_string())),
+                    }
                 }
             }
         };

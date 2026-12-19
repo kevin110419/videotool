@@ -2,19 +2,23 @@ pub mod commands;
 pub mod config;
 pub mod db;
 pub mod jobs;
+pub mod media;
 pub mod paths;
 
 use config::{load_or_init_config, ConfigLoadResult};
 use db::Database;
 use jobs::JobRunner;
+use media::MediaRegistry;
 use paths::AppPaths;
 use std::sync::Mutex;
+use tauri::Manager;
 
 pub struct AppState {
     pub paths: AppPaths,
     pub db: Database,
     pub config: Mutex<ConfigLoadResult>,
     pub job_runner: JobRunner,
+    pub media_registry: MediaRegistry,
 }
 
 impl AppState {
@@ -23,12 +27,14 @@ impl AppState {
         let db = Database::initialize(&paths.db_file)?;
         let config_result = load_or_init_config(&paths.config_file)?;
         let job_runner = JobRunner::new(paths.cache_dir.clone());
+        let media_registry = MediaRegistry::new();
 
         Ok(Self {
             paths,
             db,
             config: Mutex::new(config_result),
             job_runner,
+            media_registry,
         })
     }
 }
@@ -39,13 +45,44 @@ pub fn run() {
     let state = AppState::bootstrap(paths).expect("failed to initialize videotool core state");
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(state)
+        .register_asynchronous_uri_scheme_protocol(
+            media::protocol::MEDIA_PROTOCOL_NAME,
+            |ctx, request, responder| {
+                let registry = ctx.app_handle().state::<AppState>().media_registry.clone();
+                let method = request.method().clone();
+                let uri_path = request.uri().path().to_string();
+                let range_header = request
+                    .headers()
+                    .get(tauri::http::header::RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+
+                tauri::async_runtime::spawn_blocking(move || {
+                    let response = media::protocol::serve_media_request(
+                        &registry,
+                        &method,
+                        &uri_path,
+                        range_header.as_deref(),
+                    );
+                    responder.respond(response);
+                });
+            },
+        )
         .invoke_handler(tauri::generate_handler![
             commands::get_app_bootstrap,
             commands::reload_config,
             commands::jobs::get_current_job,
             commands::jobs::cancel_current_job,
             commands::jobs::start_mock_job,
+            commands::media::check_ffmpeg_status,
+            commands::media::ensure_ffmpeg_runtime,
+            commands::media::load_media_files,
+            commands::media::list_media_items,
+            commands::media::remove_media_item,
+            commands::media::probe_media_keyframes,
+            commands::media::prepare_media_proxy,
         ])
         .run(tauri::generate_context!())
         .expect("error while running videotool application");

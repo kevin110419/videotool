@@ -10,9 +10,9 @@ use tauri::{AppHandle, Emitter, State};
 
 pub const JOB_PROGRESS_EVENT: &str = "job://progress";
 
-struct TauriJobEventSink {
-    app: AppHandle,
-    channel: Channel<JobSnapshot>,
+pub(crate) struct TauriJobEventSink {
+    pub(crate) app: AppHandle,
+    pub(crate) channel: Channel<JobSnapshot>,
 }
 
 impl JobEventSink for TauriJobEventSink {
@@ -22,7 +22,7 @@ impl JobEventSink for TauriJobEventSink {
     }
 }
 
-fn map_job_error<T: serde::Serialize>(err: JobError) -> IpcResponse<T> {
+pub(crate) fn map_job_error<T: serde::Serialize>(err: JobError) -> IpcResponse<T> {
     let code = match &err {
         JobError::AlreadyRunning { .. } => "JOB_ALREADY_RUNNING",
         JobError::AiInferenceBusy => "AI_INFERENCE_BUSY",

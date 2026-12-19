@@ -15,6 +15,9 @@ export interface AppConfig {
   general: {
     defaultWorkspace: WorkspaceId;
   };
+  media?: {
+    ffmpegDir: string;
+  };
   vad: {
     threshold: number;
     minSilenceMs: number;

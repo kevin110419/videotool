@@ -70,7 +70,7 @@ describe("WorkspaceShell and IPC integration", () => {
         return Promise.resolve({
           ok: true,
           data: {
-            appVersion: "v0.1.0",
+            appVersion: "v0.2.0",
             dataDir: "C:\\Users\\test\\AppData\\Local\\videotool",
             dbPath:
               "C:\\Users\\test\\AppData\\Local\\videotool\\db\\videotool.sqlite",

@@ -71,7 +71,7 @@ flowchart TB
 | **무손실 고속 모드** | FFmpeg `-c copy` + `concat` demuxer | 키프레임 기반 무손실 스트림 복사 자르기 및 동일 포맷 클립 고속 병합. |
 | **정밀 재인코딩 모드** | FFmpeg `libx264` / `libx265` + 선택적 HW 인코더(`h264_nvenc`, `h264_amf`, `h264_vaapi`, `h264_qsv`) | 프레임 정확도 절단 및 이종 코덱/해상도 클립 병합. |
 
-> **라이선스 고려사항**: 배포 시 LGPL 호환 FFmpeg 빌드를 번들링하거나, GPL 인코더(`libx264`/`libx265`) 사용 시 외부 동적 실행 바이너리 분리 정책과 라이선스 고지를 준수한다.
+> **배포 및 라이선스 고려사항**: 초기 설치 패키지에는 FFmpeg/FFprobe를 번들링하지 않고 미디어 기능 최초 실행 시 OS/아키텍처별 공식 빌드(`BtbN/FFmpeg-Builds`)를 온디맨드 다운로드·SHA-256 검증하여 `runtimes/ffmpeg/`에 배치한다(`VIDEOTOOL_FFMPEG_DIR` 및 `config.toml` `[media].ffmpeg_dir`로 사용자 경로 오버라이드 가능). GPL 인코더(`libx264`/`libx265`)가 포함된 빌드는 앱과 분리된 외부 독립 실행 바이너리로만 호출하고 라이선스 고지를 준수한다.
 
 ### 2.4 동영상 분류 및 특정 장면 자동 인식 엔진
 컴퓨터 비전(규칙·신호 기반 분석)과 로컬 경량 AI 모델을 결합한 하이브리드 파이프라인으로 구성한다.
@@ -128,8 +128,8 @@ flowchart TB
 |---|---|---|
 | **HTTP 클라이언트** | **Rust `reqwest` (`rustls-tls`)** | 스트리밍 다운로드, HTTP `Range` 헤더 기반 이어받기(Resume), 취소 토큰(`CancellationToken`) 연동. |
 | **무결성 검증** | **`sha2`** | 다운로드 완료 후 매니페스트에 정의된 SHA-256 체크섬 검증(불일치 시 파일 폐기). |
-| **압축 해제** | **`zip` / `tar` + `flate2` / `zstd`** | 백엔드별 프리빌트 바이너리 아카이브 압축 해제 및 원자적(Atomic) 디렉터리 배치. |
-| **원격 카탈로그** | **버전 관리 `manifest.json`** | 백엔드별 바이너리 URL, OS/아키텍처 필터, 모델 파일 크기, 권장 VRAM, SHA-256 해시, 호환 앱 버전 정의. |
+| **압축 해제** | **`zip` / `tar` + `lzma-rs` / `flate2` / `zstd`** | 백엔드별 프리빌트 바이너리 아카이브 압축 해제 및 원자적(Atomic) 디렉터리 배치. |
+| **원격 카탈로그** | **버전 관리 `manifest.json`** | 미디어·AI 런타임 및 모델 URL, OS/아키텍처/백엔드 필터, 파일 크기, 권장 VRAM, 항목 간 의존성(`dependencies`), SHA-256 해시, 호환 앱 버전 정의. 통합 의존성 일괄 선택 다운로드 팝업(`F-09-4`) 및 온디맨드 다운로더의 공통 메타데이터 소스. |
 
 ### 2.9 데이터 저장소 및 자막 처리
 | 구분 | 기술 | 용도 |
@@ -146,7 +146,7 @@ flowchart TB
 ```text
 videotool/
 ├── src/                        # React + TypeScript 프론트엔드
-│   ├── components/             # 타임라인(Canvas), 플레이어, 컷 후보 패널, 자막 편집기, 사전 관리
+│   ├── components/             # 타임라인(Canvas), 플레이어, 컷 후보 패널, 자막 편집기, 사전 관리, 의존성 일괄 다운로드 팝업
 │   ├── stores/                 # Zustand 상태 스토어 (편집, 자막, 작업 큐, 설정)
 │   ├── services/               # Tauri IPC 호출 래퍼
 │   └── types/                  # 공유 타입 정의
@@ -181,7 +181,7 @@ videotool/
 │   ├── settings.json           # 앱 설정, 선택된 백엔드
 │   └── presets/                # 사용자 정의 추가 프리셋
 ├── runtimes/
-│   ├── ffmpeg/                 # FFmpeg / FFprobe 바이너리
+│   ├── ffmpeg/                 # 온디맨드 다운로드된 FFmpeg / FFprobe 바이너리
 │   ├── whisper/                # 선택 다운로드된 백엔드별 whisper.cpp (cuda/vulkan/rocm/cpu)
 │   ├── llama/                  # 선택 다운로드된 백엔드별 llama.cpp (cuda/vulkan/rocm/cpu)
 │   └── ort/                    # ONNX Runtime 및 선택된 EP 라이브러리

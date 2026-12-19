@@ -1,0 +1,372 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { buildMediaStreamUrl } from "../services/media";
+import { useJobStore } from "../stores/jobStore";
+import { useMediaStore } from "../stores/mediaStore";
+import type { MediaMetadata } from "../types/media";
+import {
+  formatDurationMs,
+  formatTimecode,
+  resolveEffectiveFps,
+} from "../utils/timecode";
+import { TimelineCanvas } from "./TimelineCanvas";
+
+interface VideoPlayerProps {
+  media: MediaMetadata | null;
+}
+
+type VideoWithFrameCallback = HTMLVideoElement & {
+  requestVideoFrameCallback?: (
+    callback: (now: DOMHighResTimeStamp, metadata: { mediaTime: number }) => void,
+  ) => number;
+  cancelVideoFrameCallback?: (handle: number) => void;
+};
+
+export function VideoPlayer({ media }: VideoPlayerProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [decodeError, setDecodeError] = useState<string | null>(null);
+
+  const currentTime = useMediaStore((s) => s.currentTime);
+  const isPlaying = useMediaStore((s) => s.isPlaying);
+  const proxyAttemptStage = useMediaStore((s) => s.proxyAttemptStage);
+  const setCurrentTime = useMediaStore((s) => s.setCurrentTime);
+  const setIsPlaying = useMediaStore((s) => s.setIsPlaying);
+  const stepFrame = useMediaStore((s) => s.stepFrame);
+  const requestProxy = useMediaStore((s) => s.requestProxy);
+  const job = useJobStore((s) => s.job);
+
+  const streamUrl =
+    media && media.playbackStrategy !== "needs_proxy"
+      ? buildMediaStreamUrl(media.streamKey)
+      : "";
+
+  const effectiveFps = media ? resolveEffectiveFps(media.fps) : 30;
+  const durationSec = media?.durationSec ?? 0;
+  const totalFrames = Math.max(0, Math.floor(durationSec * effectiveFps));
+  const currentFrame = Math.min(
+    totalFrames,
+    Math.max(0, Math.round(currentTime * effectiveFps)),
+  );
+  const isJobRunning = job?.status === "running";
+
+  useEffect(() => {
+    setDecodeError(null);
+  }, [media?.id, media?.streamKey]);
+
+  // 재생 중 60fps에 가깝게 타임코드·타임라인 재생 헤드를 동기화한다.
+  useEffect(() => {
+    const video = videoRef.current as VideoWithFrameCallback | null;
+    if (!video || !isPlaying) {
+      return;
+    }
+
+    let cancelled = false;
+    let vfcHandle: number | null = null;
+    let rafHandle: number | null = null;
+
+    if (typeof video.requestVideoFrameCallback === "function") {
+      const onFrame = (_now: number, frameMeta: { mediaTime: number }) => {
+        if (cancelled) {
+          return;
+        }
+        setCurrentTime(
+          Number.isFinite(frameMeta.mediaTime)
+            ? frameMeta.mediaTime
+            : video.currentTime,
+        );
+        vfcHandle = video.requestVideoFrameCallback?.(onFrame) ?? null;
+      };
+      vfcHandle = video.requestVideoFrameCallback(onFrame);
+    } else {
+      const tick = () => {
+        if (cancelled) {
+          return;
+        }
+        setCurrentTime(video.currentTime);
+        rafHandle = requestAnimationFrame(tick);
+      };
+      rafHandle = requestAnimationFrame(tick);
+    }
+
+    return () => {
+      cancelled = true;
+      if (vfcHandle !== null) {
+        video.cancelVideoFrameCallback?.(vfcHandle);
+      }
+      if (rafHandle !== null) {
+        cancelAnimationFrame(rafHandle);
+      }
+    };
+  }, [isPlaying, setCurrentTime]);
+
+  const seekTo = useCallback(
+    (targetSec: number) => {
+      const clamped = Math.max(0, Math.min(durationSec, targetSec));
+      setCurrentTime(clamped);
+      const video = videoRef.current;
+      if (video && streamUrl) {
+        try {
+          video.currentTime = clamped;
+        } catch {
+          // 메타데이터 로드 전 seek 예외는 loadedmetadata 시점에 재동기화한다.
+        }
+      }
+    },
+    [durationSec, setCurrentTime, streamUrl],
+  );
+
+  const togglePlayback = useCallback(async () => {
+    const video = videoRef.current;
+    if (!video || !media || !streamUrl) {
+      return;
+    }
+
+    if (video.paused || video.ended) {
+      try {
+        await video.play();
+        setIsPlaying(true);
+      } catch (err) {
+        setIsPlaying(false);
+        setDecodeError(
+          err instanceof Error
+            ? `재생을 시작하지 못했습니다: ${err.message}`
+            : "재생을 시작하지 못했습니다.",
+        );
+      }
+    } else {
+      video.pause();
+      setIsPlaying(false);
+    }
+  }, [media, setIsPlaying, streamUrl]);
+
+  const handleStepFrame = useCallback(
+    (deltaFrames: number) => {
+      if (!media) {
+        return;
+      }
+      const video = videoRef.current;
+      if (video && !video.paused) {
+        video.pause();
+      }
+      const targetSec = stepFrame(deltaFrames);
+      if (video && streamUrl) {
+        try {
+          video.currentTime = targetSec;
+        } catch {
+          // 메타데이터 준비 전이면 상태만 갱신
+        }
+      }
+    },
+    [media, stepFrame, streamUrl],
+  );
+
+  // 플레이어 단축키 (Space: 재생/일시정지, ,/.: 이전/다음 프레임)
+  useEffect(() => {
+    if (!media) {
+      return;
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      if (e.key === " " && tag !== "BUTTON" && target?.getAttribute("role") !== "tab") {
+        e.preventDefault();
+        void togglePlayback();
+      } else if (e.key === ",") {
+        e.preventDefault();
+        handleStepFrame(-1);
+      } else if (e.key === ".") {
+        e.preventDefault();
+        handleStepFrame(1);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleStepFrame, media, togglePlayback]);
+
+  const handleVideoError = () => {
+    if (!media) {
+      return;
+    }
+    setIsPlaying(false);
+
+    const attempted = proxyAttemptStage[media.id];
+    const shouldForceTranscode = media.playbackStrategy === "proxy_ready";
+
+    if (
+      !isJobRunning &&
+      ((!attempted && media.playbackStrategy === "direct") ||
+        (shouldForceTranscode && attempted !== "transcode"))
+    ) {
+      setDecodeError(
+        "WebView에서 원본 코덱을 직접 디코딩하지 못해 FFmpeg 경량 프록시 변환으로 자동 전환합니다.",
+      );
+      void requestProxy(media.id, { forceTranscode: shouldForceTranscode });
+      return;
+    }
+
+    setDecodeError(
+      "동영상을 재생하지 못했습니다. 경량 H.264 프록시로 변환하여 다시 시도해 주세요.",
+    );
+  };
+
+  const controlsDisabled = !media || !streamUrl;
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-zinc-800 bg-black">
+        {media && streamUrl ? (
+          <video
+            key={media.streamKey}
+            ref={videoRef}
+            src={streamUrl}
+            preload="metadata"
+            playsInline
+            onPlay={() => setIsPlaying(true)}
+            onPause={() => setIsPlaying(false)}
+            onEnded={() => {
+              setIsPlaying(false);
+              setCurrentTime(durationSec);
+            }}
+            onLoadedMetadata={(e) => {
+              const video = e.currentTarget;
+              if (currentTime > 0 && Math.abs(video.currentTime - currentTime) > 0.05) {
+                video.currentTime = Math.min(durationSec, currentTime);
+              }
+            }}
+            onTimeUpdate={(e) => {
+              setCurrentTime(e.currentTarget.currentTime);
+            }}
+            onSeeked={(e) => {
+              setCurrentTime(e.currentTarget.currentTime);
+            }}
+            onError={handleVideoError}
+            className="h-full w-full object-contain"
+          />
+        ) : (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center">
+            {media?.playbackStrategy === "needs_proxy" ? (
+              <>
+                <p className="text-sm font-medium text-zinc-200">
+                  {isJobRunning
+                    ? "WebView 호환 경량 프록시를 준비하는 중입니다..."
+                    : "WebView 직접 재생이 지원되지 않는 코덱/컨테이너입니다."}
+                </p>
+                {media.playbackNotice && (
+                  <p className="max-w-md text-xs text-zinc-400">
+                    {media.playbackNotice}
+                  </p>
+                )}
+                {!isJobRunning && (
+                  <button
+                    type="button"
+                    onClick={() => void requestProxy(media.id)}
+                    className="min-h-8 rounded-md border border-blue-700 bg-blue-950/70 px-3 py-1.5 text-xs font-medium text-blue-100 hover:bg-blue-900/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
+                  >
+                    경량 프록시 생성
+                  </button>
+                )}
+              </>
+            ) : (
+              <p className="text-sm text-zinc-400">
+                동영상 파일을 불러오거나 창에 드래그 앤 드롭하면 미리보기가 표시됩니다.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {decodeError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-700/80 bg-amber-950/40 px-3 py-2 text-xs text-amber-200"
+        >
+          <span>{decodeError}</span>
+          {media && !isJobRunning && (
+            <button
+              type="button"
+              onClick={() =>
+                void requestProxy(media.id, { forceTranscode: true })
+              }
+              className="min-h-8 shrink-0 rounded border border-amber-600/80 bg-amber-900/60 px-2.5 py-1 text-xs font-medium text-amber-100 hover:bg-amber-800/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
+            >
+              H.264 프록시 재생 시도
+            </button>
+          )}
+        </div>
+      )}
+
+      {media?.playbackStrategy === "proxy_ready" && media.playbackNotice && (
+        <p
+          role="status"
+          aria-live="polite"
+          className="rounded-lg border border-blue-900/80 bg-blue-950/30 px-3 py-2 text-xs text-blue-200"
+        >
+          {media.playbackNotice}
+        </p>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => handleStepFrame(-1)}
+            disabled={!media}
+            className="min-h-8 min-w-8 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            이전 프레임
+          </button>
+          <button
+            type="button"
+            onClick={() => void togglePlayback()}
+            disabled={controlsDisabled}
+            aria-pressed={isPlaying}
+            className="min-h-8 min-w-16 rounded-md border border-blue-700/80 bg-blue-950/70 px-3.5 py-1 text-xs font-medium text-blue-100 hover:bg-blue-900/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {isPlaying ? "일시정지" : "재생"}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleStepFrame(1)}
+            disabled={!media}
+            className="min-h-8 min-w-8 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            다음 프레임
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums text-zinc-200">
+          <span data-testid="timecode-readout">
+            {formatTimecode(currentTime, effectiveFps)} /{" "}
+            {formatTimecode(durationSec, effectiveFps)}
+          </span>
+          <span className="text-zinc-400" data-testid="duration-ms-readout">
+            ({formatDurationMs(currentTime)})
+          </span>
+          <span className="text-zinc-400" data-testid="frame-counter">
+            F {currentFrame} / {totalFrames}
+          </span>
+        </div>
+      </div>
+
+      <TimelineCanvas
+        durationSec={durationSec}
+        currentTime={currentTime}
+        fps={effectiveFps}
+        fileName={media?.fileName}
+        keyframeTimestampsSec={media?.keyframeTimestampsSec ?? []}
+        disabled={!media}
+        onSeek={seekTo}
+      />
+    </div>
+  );
+}
