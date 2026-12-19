@@ -4,6 +4,7 @@ import { useAppStore } from "../stores/appStore";
 import { useJobStore } from "../stores/jobStore";
 import type { WorkspaceId } from "../types/ipc";
 import { JobStatusBar } from "./JobStatusBar";
+import { RuntimeStatusPanel } from "./RuntimeStatusPanel";
 
 interface WorkspaceDefinition {
   id: WorkspaceId;
@@ -214,6 +215,8 @@ export function WorkspaceShell() {
             </p>
           )}
         </section>
+
+        <RuntimeStatusPanel />
       </main>
       <JobStatusBar />
     </Tabs.Root>

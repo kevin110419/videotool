@@ -23,6 +23,9 @@ export interface AppConfig {
     threads: number;
     beamSize: number;
   };
+  runtime?: {
+    manifestUrl?: string;
+  };
 }
 
 export interface AppBootstrap {

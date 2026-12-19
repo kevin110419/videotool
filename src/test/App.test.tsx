@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { useAppStore } from "../stores/appStore";
 import { useJobStore } from "../stores/jobStore";
+import { useRuntimeStore } from "../stores/runtimeStore";
 
 const invokeMock = vi.fn();
 
@@ -31,6 +32,11 @@ describe("WorkspaceShell and IPC integration", () => {
     useJobStore.setState({
       job: null,
       cancelling: false,
+      error: null,
+    });
+    useRuntimeStore.setState({
+      status: null,
+      loading: false,
       error: null,
     });
   });
