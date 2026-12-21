@@ -415,6 +415,135 @@ impl JobContext {
 
         wait_result
     }
+
+    /// 하위 프로세스의 stderr 줄을 실시간 처리하면서 종료 코드와 stderr 끝부분을 수집한다(whisper.cpp 진행률 및 GPU 오류 분류용).
+    pub async fn run_subprocess_with_stderr_lines<F>(
+        &self,
+        mut command: Command,
+        mut on_line: F,
+    ) -> Result<SubprocessCaptureOutput, JobError>
+    where
+        F: FnMut(&str) + Send,
+    {
+        self.check_cancelled()?;
+
+        command.stdin(Stdio::null());
+        command.stdout(Stdio::null());
+        command.stderr(Stdio::piped());
+        configure_command_for_tree_kill(&mut command);
+
+        let mut child = command
+            .spawn()
+            .map_err(|err| JobError::Subprocess(err.to_string()))?;
+        let pid = child.id();
+
+        if let Some(pid) = pid {
+            let mut guard = self
+                .resources
+                .tracked_pids
+                .lock()
+                .expect("tracked_pids poisoned");
+            guard.push(pid);
+        }
+
+        let mut stderr = child.stderr.take().ok_or_else(|| {
+            JobError::Subprocess("하위 프로세스 stderr를 열 수 없습니다.".to_string())
+        })?;
+
+        let mut collected = Vec::new();
+        let mut line_buf = Vec::new();
+        let mut read_buf = [0u8; 2048];
+        let mut cancelled = false;
+
+        loop {
+            tokio::select! {
+                _ = self.cancel_token.cancelled() => {
+                    cancelled = true;
+                    break;
+                }
+                res = stderr.read(&mut read_buf) => {
+                    match res {
+                        Ok(0) => {
+                            if !line_buf.is_empty() {
+                                let line = String::from_utf8_lossy(&line_buf);
+                                on_line(line.trim());
+                                line_buf.clear();
+                            }
+                            break;
+                        }
+                        Ok(n) => {
+                            let chunk = &read_buf[..n];
+                            collected.extend_from_slice(chunk);
+                            if collected.len() > 16384 {
+                                let excess = collected.len() - 16384;
+                                collected.drain(..excess);
+                            }
+                            for &b in chunk {
+                                if b == b'\n' || b == b'\r' {
+                                    if !line_buf.is_empty() {
+                                        let line = String::from_utf8_lossy(&line_buf);
+                                        on_line(line.trim());
+                                        line_buf.clear();
+                                    }
+                                } else if line_buf.len() < 4096 {
+                                    line_buf.push(b);
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+
+        let wait_result = if cancelled {
+            if let Some(pid) = pid {
+                let _ = terminate_process_tree(pid);
+            }
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err(JobError::Cancelled)
+        } else {
+            tokio::select! {
+                _ = self.cancel_token.cancelled() => {
+                    if let Some(pid) = pid {
+                        let _ = terminate_process_tree(pid);
+                    }
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    Err(JobError::Cancelled)
+                }
+                status = child.wait() => {
+                    match status {
+                        Ok(exit) => Ok(SubprocessCaptureOutput {
+                            exit_code: exit.code(),
+                            success: exit.success(),
+                            stderr: String::from_utf8_lossy(&collected).trim().to_string(),
+                        }),
+                        Err(err) => Err(JobError::Subprocess(err.to_string())),
+                    }
+                }
+            }
+        };
+
+        if let Some(pid) = pid {
+            let mut guard = self
+                .resources
+                .tracked_pids
+                .lock()
+                .expect("tracked_pids poisoned");
+            guard.retain(|&tracked| tracked != pid);
+        }
+
+        wait_result
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubprocessCaptureOutput {
+    pub exit_code: Option<i32>,
+    pub success: bool,
+    pub stderr: String,
 }
 
 pub struct RunningJobHandle {

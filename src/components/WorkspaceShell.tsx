@@ -1,11 +1,14 @@
 import * as Tabs from "@radix-ui/react-tabs";
 import { useEffect } from "react";
+import { subscribeSttCompleted } from "../services/stt";
 import { useAppStore } from "../stores/appStore";
 import { useJobStore } from "../stores/jobStore";
+import { useSttStore } from "../stores/sttStore";
 import type { WorkspaceId } from "../types/ipc";
 import { EditWorkspace } from "./EditWorkspace";
 import { JobStatusBar } from "./JobStatusBar";
 import { RuntimeStatusPanel } from "./RuntimeStatusPanel";
+import { SttWorkspace } from "./SttWorkspace";
 
 interface WorkspaceDefinition {
   id: WorkspaceId;
@@ -63,6 +66,28 @@ export function WorkspaceShell() {
     void loadBootstrap();
   }, [loadBootstrap]);
 
+  useEffect(() => {
+    let active = true;
+    let unlistenStt: (() => void) | undefined;
+
+    void subscribeSttCompleted((result) => {
+      if (active) {
+        useSttStore.getState().handleSttCompleted(result);
+      }
+    }).then((fn) => {
+      if (active) {
+        unlistenStt = fn;
+      } else {
+        fn();
+      }
+    });
+
+    return () => {
+      active = false;
+      unlistenStt?.();
+    };
+  }, []);
+
   const handleTabChange = (value: string) => {
     if (isWorkspaceId(value)) {
       setActiveWorkspace(value);
@@ -81,7 +106,7 @@ export function WorkspaceShell() {
             videotool
           </h1>
           <span className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-xs font-mono text-zinc-300">
-            {bootstrap?.appVersion ?? "v0.5.0"}
+            {bootstrap?.appVersion ?? "v0.6.0"}
           </span>
         </div>
 
@@ -136,6 +161,8 @@ export function WorkspaceShell() {
           >
             {workspace.id === "edit" ? (
               <EditWorkspace />
+            ) : workspace.id === "stt" ? (
+              <SttWorkspace />
             ) : (
               <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
                 <h2 className="text-lg font-semibold text-zinc-50">
@@ -205,10 +232,17 @@ export function WorkspaceShell() {
               <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
                 <dt className="text-zinc-400">적용된 설정 요약</dt>
                 <dd className="mt-1 font-mono text-zinc-200">
-                  VAD threshold={bootstrap.config.vad.threshold}, min_silence_ms=
-                  {bootstrap.config.vad.minSilenceMs} / Whisper threads=
-                  {bootstrap.config.whisper.threads}, beam_size=
-                  {bootstrap.config.whisper.beamSize}
+                  VAD threshold={bootstrap.config.vad.threshold}, min_speech_ms=
+                  {bootstrap.config.vad.minSpeechMs}, min_silence_ms=
+                  {bootstrap.config.vad.minSilenceMs}, pad=
+                  {bootstrap.config.vad.speechPadMs}ms, max=
+                  {bootstrap.config.vad.maxSpeechS}s / Whisper threads=
+                  {bootstrap.config.whisper.threads}, beam=
+                  {bootstrap.config.whisper.beamSize}, best_of=
+                  {bootstrap.config.whisper.bestOf}, tp=
+                  {bootstrap.config.whisper.temperature}, nth=
+                  {bootstrap.config.whisper.noSpeechThreshold}, et=
+                  {bootstrap.config.whisper.entropyThreshold}
                 </dd>
               </div>
             </dl>

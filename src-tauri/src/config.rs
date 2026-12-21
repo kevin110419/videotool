@@ -6,14 +6,27 @@ use toml::Value;
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 
-// shortcut: Phase 6에서 PRESET-04 확정 시 VAD 및 Whisper 파라미터 스키마와 초기값을 정본 값으로 교체
+// PRESET-04 확정: Silero VAD 5종 + Whisper 추론/환각 억제 6종 허용 범위
 const VAD_THRESHOLD_MIN: f64 = 0.05;
 const VAD_THRESHOLD_MAX: f64 = 0.95;
+const VAD_MIN_SPEECH_MS_MIN: u32 = 50;
+const VAD_MIN_SPEECH_MS_MAX: u32 = 5_000;
 const VAD_MIN_SILENCE_MS_MIN: u32 = 50;
 const VAD_MIN_SILENCE_MS_MAX: u32 = 10_000;
+const VAD_SPEECH_PAD_MS_MAX: u32 = 2_000;
+const VAD_MAX_SPEECH_S_MIN: f64 = 5.0;
+const VAD_MAX_SPEECH_S_MAX: f64 = 120.0;
 const WHISPER_THREADS_MAX: u32 = 128;
 const WHISPER_BEAM_SIZE_MIN: u32 = 1;
 const WHISPER_BEAM_SIZE_MAX: u32 = 16;
+const WHISPER_BEST_OF_MIN: u32 = 1;
+const WHISPER_BEST_OF_MAX: u32 = 16;
+const WHISPER_TEMPERATURE_MIN: f64 = 0.0;
+const WHISPER_TEMPERATURE_MAX: f64 = 1.0;
+const WHISPER_NO_SPEECH_THOLD_MIN: f64 = 0.0;
+const WHISPER_NO_SPEECH_THOLD_MAX: f64 = 1.0;
+const WHISPER_ENTROPY_THOLD_MIN: f64 = 0.0;
+const WHISPER_ENTROPY_THOLD_MAX: f64 = 10.0;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -82,14 +95,20 @@ impl Default for GeneralConfig {
 #[serde(rename_all = "camelCase")]
 pub struct VadConfig {
     pub threshold: f64,
+    pub min_speech_ms: u32,
     pub min_silence_ms: u32,
+    pub speech_pad_ms: u32,
+    pub max_speech_s: f64,
 }
 
 impl Default for VadConfig {
     fn default() -> Self {
         Self {
             threshold: 0.5,
+            min_speech_ms: 250,
             min_silence_ms: 500,
+            speech_pad_ms: 200,
+            max_speech_s: 30.0,
         }
     }
 }
@@ -99,6 +118,10 @@ impl Default for VadConfig {
 pub struct WhisperConfig {
     pub threads: u32,
     pub beam_size: u32,
+    pub best_of: u32,
+    pub temperature: f64,
+    pub no_speech_threshold: f64,
+    pub entropy_threshold: f64,
 }
 
 impl Default for WhisperConfig {
@@ -106,6 +129,10 @@ impl Default for WhisperConfig {
         Self {
             threads: 0,
             beam_size: 5,
+            best_of: 5,
+            temperature: 0.0,
+            no_speech_threshold: 0.6,
+            entropy_threshold: 2.4,
         }
     }
 }
@@ -292,6 +319,16 @@ fn parse_and_validate(root: &toml::map::Map<String, Value>) -> (AppConfig, Vec<S
             )),
         }
 
+        match extract_u32(vad.get("min_speech_ms")) {
+            Some(v) if (VAD_MIN_SPEECH_MS_MIN..=VAD_MIN_SPEECH_MS_MAX).contains(&v) => {
+                config.vad.min_speech_ms = v;
+            }
+            _ => notes.push(format!(
+                "vad.min_speech_ms 값이 허용 범위({}..={})를 벗어나 기본값({})으로 복구했습니다.",
+                VAD_MIN_SPEECH_MS_MIN, VAD_MIN_SPEECH_MS_MAX, defaults.vad.min_speech_ms
+            )),
+        }
+
         match extract_u32(vad.get("min_silence_ms")) {
             Some(v) if (VAD_MIN_SILENCE_MS_MIN..=VAD_MIN_SILENCE_MS_MAX).contains(&v) => {
                 config.vad.min_silence_ms = v;
@@ -299,6 +336,26 @@ fn parse_and_validate(root: &toml::map::Map<String, Value>) -> (AppConfig, Vec<S
             _ => notes.push(format!(
                 "vad.min_silence_ms 값이 허용 범위({}..={})를 벗어나 기본값({})으로 복구했습니다.",
                 VAD_MIN_SILENCE_MS_MIN, VAD_MIN_SILENCE_MS_MAX, defaults.vad.min_silence_ms
+            )),
+        }
+
+        match extract_u32(vad.get("speech_pad_ms")) {
+            Some(v) if v <= VAD_SPEECH_PAD_MS_MAX => {
+                config.vad.speech_pad_ms = v;
+            }
+            _ => notes.push(format!(
+                "vad.speech_pad_ms 값이 허용 범위(0..={})를 벗어나 기본값({})으로 복구했습니다.",
+                VAD_SPEECH_PAD_MS_MAX, defaults.vad.speech_pad_ms
+            )),
+        }
+
+        match extract_number(vad.get("max_speech_s")) {
+            Some(v) if (VAD_MAX_SPEECH_S_MIN..=VAD_MAX_SPEECH_S_MAX).contains(&v) => {
+                config.vad.max_speech_s = v;
+            }
+            _ => notes.push(format!(
+                "vad.max_speech_s 값이 허용 범위({}..={})를 벗어나 기본값({})으로 복구했습니다.",
+                VAD_MAX_SPEECH_S_MIN, VAD_MAX_SPEECH_S_MAX, defaults.vad.max_speech_s
             )),
         }
     } else {
@@ -323,6 +380,52 @@ fn parse_and_validate(root: &toml::map::Map<String, Value>) -> (AppConfig, Vec<S
             _ => notes.push(format!(
                 "whisper.beam_size 값이 허용 범위({}..={})를 벗어나 기본값({})으로 복구했습니다.",
                 WHISPER_BEAM_SIZE_MIN, WHISPER_BEAM_SIZE_MAX, defaults.whisper.beam_size
+            )),
+        }
+
+        match extract_u32(whisper.get("best_of")) {
+            Some(v) if (WHISPER_BEST_OF_MIN..=WHISPER_BEST_OF_MAX).contains(&v) => {
+                config.whisper.best_of = v;
+            }
+            _ => notes.push(format!(
+                "whisper.best_of 값이 허용 범위({}..={})를 벗어나 기본값({})으로 복구했습니다.",
+                WHISPER_BEST_OF_MIN, WHISPER_BEST_OF_MAX, defaults.whisper.best_of
+            )),
+        }
+
+        match extract_number(whisper.get("temperature")) {
+            Some(v) if (WHISPER_TEMPERATURE_MIN..=WHISPER_TEMPERATURE_MAX).contains(&v) => {
+                config.whisper.temperature = v;
+            }
+            _ => notes.push(format!(
+                "whisper.temperature 값이 허용 범위({}..={})를 벗어나 기본값({})으로 복구했습니다.",
+                WHISPER_TEMPERATURE_MIN, WHISPER_TEMPERATURE_MAX, defaults.whisper.temperature
+            )),
+        }
+
+        match extract_number(whisper.get("no_speech_threshold")) {
+            Some(v)
+                if (WHISPER_NO_SPEECH_THOLD_MIN..=WHISPER_NO_SPEECH_THOLD_MAX).contains(&v) =>
+            {
+                config.whisper.no_speech_threshold = v;
+            }
+            _ => notes.push(format!(
+                "whisper.no_speech_threshold 값이 허용 범위({}..={})를 벗어나 기본값({})으로 복구했습니다.",
+                WHISPER_NO_SPEECH_THOLD_MIN,
+                WHISPER_NO_SPEECH_THOLD_MAX,
+                defaults.whisper.no_speech_threshold
+            )),
+        }
+
+        match extract_number(whisper.get("entropy_threshold")) {
+            Some(v) if (WHISPER_ENTROPY_THOLD_MIN..=WHISPER_ENTROPY_THOLD_MAX).contains(&v) => {
+                config.whisper.entropy_threshold = v;
+            }
+            _ => notes.push(format!(
+                "whisper.entropy_threshold 값이 허용 범위({}..={})를 벗어나 기본값({})으로 복구했습니다.",
+                WHISPER_ENTROPY_THOLD_MIN,
+                WHISPER_ENTROPY_THOLD_MAX,
+                defaults.whisper.entropy_threshold
             )),
         }
     } else {
@@ -399,16 +502,30 @@ default_workspace = "{default_workspace}"
 ffmpeg_dir = "{ffmpeg_dir}"
 
 [vad]
-# 음성 활동 감지(VAD) 임계값 (0.05 ~ 0.95)
+# Silero VAD 발화 판정 임계값 (0.05 ~ 0.95)
 threshold = {threshold}
-# 최소 무음 길이 (밀리초, 50 ~ 10000)
+# 최소 발화 길이 (밀리초, 50 ~ 5000)
+min_speech_ms = {min_speech_ms}
+# 발화 구간 분리 최소 무음 길이 (밀리초, 50 ~ 10000)
 min_silence_ms = {min_silence_ms}
+# 발화 전후 패딩 (밀리초, 0 ~ 2000)
+speech_pad_ms = {speech_pad_ms}
+# 단일 발화 청크 최대 길이 (초, 5.0 ~ 120.0)
+max_speech_s = {max_speech_s}
 
 [whisper]
 # 추론 스레드 수 (0 = 자동, 0 ~ 128)
 threads = {threads}
 # 빔 탐색 크기 (1 ~ 16)
 beam_size = {beam_size}
+# 샘플링 후보 수 (1 ~ 16)
+best_of = {best_of}
+# 디코딩 온도 (0.0 ~ 1.0)
+temperature = {temperature}
+# 무음 판정 임계값 (0.0 ~ 1.0)
+no_speech_threshold = {no_speech_threshold}
+# 반복 환각 억제 엔트로피 임계값 (0.0 ~ 10.0)
+entropy_threshold = {entropy_threshold}
 
 [runtime]
 # 원격 자산 카탈로그(manifest.json) URL 오버라이드 (비워두면 내장 카탈로그 사용)
@@ -418,9 +535,16 @@ manifest_url = "{manifest_url}"
         default_workspace = config.general.default_workspace.as_str(),
         ffmpeg_dir = escaped_ffmpeg_dir,
         threshold = config.vad.threshold,
+        min_speech_ms = config.vad.min_speech_ms,
         min_silence_ms = config.vad.min_silence_ms,
+        speech_pad_ms = config.vad.speech_pad_ms,
+        max_speech_s = config.vad.max_speech_s,
         threads = config.whisper.threads,
         beam_size = config.whisper.beam_size,
+        best_of = config.whisper.best_of,
+        temperature = config.whisper.temperature,
+        no_speech_threshold = config.whisper.no_speech_threshold,
+        entropy_threshold = config.whisper.entropy_threshold,
         manifest_url = config
             .runtime
             .manifest_url
@@ -466,11 +590,18 @@ default_workspace = "stt"
 
 [vad]
 threshold = 0.65
+min_speech_ms = 300
 min_silence_ms = 800
+speech_pad_ms = 150
+max_speech_s = 25.0
 
 [whisper]
 threads = 4
 beam_size = 3
+best_of = 4
+temperature = 0.2
+no_speech_threshold = 0.55
+entropy_threshold = 2.8
 "#,
         )
         .expect("write custom config");
@@ -480,9 +611,16 @@ beam_size = 3
         assert!(result.recovery_notes.is_empty());
         assert_eq!(result.config.general.default_workspace, WorkspaceId::Stt);
         assert_eq!(result.config.vad.threshold, 0.65);
+        assert_eq!(result.config.vad.min_speech_ms, 300);
         assert_eq!(result.config.vad.min_silence_ms, 800);
+        assert_eq!(result.config.vad.speech_pad_ms, 150);
+        assert_eq!(result.config.vad.max_speech_s, 25.0);
         assert_eq!(result.config.whisper.threads, 4);
         assert_eq!(result.config.whisper.beam_size, 3);
+        assert_eq!(result.config.whisper.best_of, 4);
+        assert_eq!(result.config.whisper.temperature, 0.2);
+        assert_eq!(result.config.whisper.no_speech_threshold, 0.55);
+        assert_eq!(result.config.whisper.entropy_threshold, 2.8);
     }
 
     #[test]
@@ -523,11 +661,18 @@ default_workspace = "translate"
 
 [vad]
 threshold = 9.9
+min_speech_ms = 300
 min_silence_ms = 750
+speech_pad_ms = 100
+max_speech_s = 20.0
 
 [whisper]
 threads = -2
 beam_size = 8
+best_of = 3
+temperature = 0.1
+no_speech_threshold = 0.7
+entropy_threshold = 2.6
 "#,
         )
         .expect("write partially invalid config");
@@ -540,9 +685,11 @@ beam_size = 8
             WorkspaceId::Translate
         );
         assert_eq!(result.config.vad.threshold, VadConfig::default().threshold);
+        assert_eq!(result.config.vad.min_speech_ms, 300);
         assert_eq!(result.config.vad.min_silence_ms, 750);
         assert_eq!(result.config.whisper.threads, WhisperConfig::default().threads);
         assert_eq!(result.config.whisper.beam_size, 8);
+        assert_eq!(result.config.whisper.best_of, 3);
 
         let reloaded = load_or_init_config(&path).expect("reload repaired");
         assert!(!reloaded.recovered);
@@ -567,11 +714,18 @@ ffmpeg_dir = "C:\\tools\\ffmpeg"
 
 [vad]
 threshold = 0.5
+min_speech_ms = 250
 min_silence_ms = 500
+speech_pad_ms = 200
+max_speech_s = 30.0
 
 [whisper]
 threads = 0
 beam_size = 5
+best_of = 5
+temperature = 0.0
+no_speech_threshold = 0.6
+entropy_threshold = 2.4
 "#,
         )
         .expect("write media config");
@@ -593,11 +747,18 @@ ffmpeg_dir = 12345
 
 [vad]
 threshold = 0.5
+min_speech_ms = 250
 min_silence_ms = 500
+speech_pad_ms = 200
+max_speech_s = 30.0
 
 [whisper]
 threads = 0
 beam_size = 5
+best_of = 5
+temperature = 0.0
+no_speech_threshold = 0.6
+entropy_threshold = 2.4
 "#,
         )
         .expect("write invalid media config");

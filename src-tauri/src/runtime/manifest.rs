@@ -332,13 +332,130 @@ pub fn match_asset<'a>(
     })
 }
 
-/// 내장 기본 자산 카탈로그 스키마.
-// shortcut: Phase 6/7에서 PRESET-03/05 및 공식 릴리즈 아티팩트 확정 시 실제 URL·SHA-256으로 교체
+/// 기본 STT Whisper GGML 모델 자산 ID (`PRESET-03`: large-v3-turbo, q8_0)
+pub const DEFAULT_WHISPER_MODEL_ID: &str = "whisper-large-v3-turbo-q8_0";
+/// 기본 Silero VAD ONNX 모델 자산 ID
+pub const DEFAULT_SILERO_VAD_MODEL_ID: &str = "silero-vad-v6.3";
+
+/// 내장 기본 자산 카탈로그.
+/// Phase 6 STT(whisper.cpp, large-v3-turbo-q8_0, ONNX Runtime CPU, Silero VAD v6.3)는 공식 릴리즈 URL·SHA-256으로 고정한다.
+// shortcut: Phase 7에서 PRESET-05 확정 시 llama.cpp 및 기본 LLM GGUF 자산을 공식 릴리즈 URL·SHA-256으로 교체
 pub fn default_catalog() -> ManifestCatalog {
     const PLACEHOLDER_SHA256: &str =
         "0000000000000000000000000000000000000000000000000000000000000000";
 
-    let mut assets = Vec::new();
+    let mut assets = vec![
+        // whisper.cpp 공식 릴리즈 (ggml-org/whisper.cpp b5907)
+        ManifestAsset {
+            id: "whisper-cuda-windows-x86_64".to_string(),
+            kind: AssetKind::Runtime,
+            component: RuntimeComponent::Whisper,
+            version: "b5907".to_string(),
+            os: Some(TargetOs::Windows),
+            arch: Some(TargetArch::X86_64),
+            backend: Some(BackendKind::Cuda),
+            url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip".to_string(),
+            sha256: "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039".to_string(),
+            size_bytes: 735_571_214,
+            archive_format: ArchiveFormat::Zip,
+            recommended_vram_mb: Some(4096),
+            entrypoint: Some("Release/whisper-cli.exe".to_string()),
+        },
+        ManifestAsset {
+            id: "whisper-cpu-windows-x86_64".to_string(),
+            kind: AssetKind::Runtime,
+            component: RuntimeComponent::Whisper,
+            version: "b5907".to_string(),
+            os: Some(TargetOs::Windows),
+            arch: Some(TargetArch::X86_64),
+            backend: Some(BackendKind::Cpu),
+            url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip".to_string(),
+            sha256: "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b".to_string(),
+            size_bytes: 9_168_428,
+            archive_format: ArchiveFormat::Zip,
+            recommended_vram_mb: None,
+            entrypoint: Some("Release/whisper-cli.exe".to_string()),
+        },
+        ManifestAsset {
+            id: "whisper-cpu-linux-x86_64".to_string(),
+            kind: AssetKind::Runtime,
+            component: RuntimeComponent::Whisper,
+            version: "b5907".to_string(),
+            os: Some(TargetOs::Linux),
+            arch: Some(TargetArch::X86_64),
+            backend: Some(BackendKind::Cpu),
+            url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-ubuntu-x64.tar.gz".to_string(),
+            sha256: "a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd".to_string(),
+            size_bytes: 10_413_708,
+            archive_format: ArchiveFormat::TarGz,
+            recommended_vram_mb: None,
+            entrypoint: Some("whisper-bin-ubuntu-x64/whisper-cli".to_string()),
+        },
+        // PRESET-03 확정 Whisper GGML 모델 (ggerganov/whisper.cpp)
+        ManifestAsset {
+            id: DEFAULT_WHISPER_MODEL_ID.to_string(),
+            kind: AssetKind::Model,
+            component: RuntimeComponent::WhisperModel,
+            version: "large-v3-turbo-q8_0".to_string(),
+            os: None,
+            arch: None,
+            backend: None,
+            url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin".to_string(),
+            sha256: "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1".to_string(),
+            size_bytes: 874_188_075,
+            archive_format: ArchiveFormat::Raw,
+            recommended_vram_mb: Some(2048),
+            entrypoint: Some("ggml-large-v3-turbo-q8_0.bin".to_string()),
+        },
+        // ONNX Runtime CPU 동적 라이브러리 (microsoft/onnxruntime v1.31.1, ort api-31 호환)
+        ManifestAsset {
+            id: "ort-cpu-windows-x86_64".to_string(),
+            kind: AssetKind::Runtime,
+            component: RuntimeComponent::Ort,
+            version: "1.31.1".to_string(),
+            os: Some(TargetOs::Windows),
+            arch: Some(TargetArch::X86_64),
+            backend: Some(BackendKind::Cpu),
+            url: "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-win-x64-1.31.1.zip".to_string(),
+            sha256: "5869e26bb25314375f2d5ef1877e3ea06b1543d6c710e6e4a1ec2f7177ab4b2c".to_string(),
+            size_bytes: 82_929_944,
+            archive_format: ArchiveFormat::Zip,
+            recommended_vram_mb: None,
+            entrypoint: Some("onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll".to_string()),
+        },
+        ManifestAsset {
+            id: "ort-cpu-linux-x86_64".to_string(),
+            kind: AssetKind::Runtime,
+            component: RuntimeComponent::Ort,
+            version: "1.31.1".to_string(),
+            os: Some(TargetOs::Linux),
+            arch: Some(TargetArch::X86_64),
+            backend: Some(BackendKind::Cpu),
+            url: "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-linux-x64-1.31.1.tgz".to_string(),
+            sha256: "c849e36a1ef3e22d4ff217b9d1ce4a3cf5b9467b975610913ae959ad5b16bdc9".to_string(),
+            size_bytes: 11_413_655,
+            archive_format: ArchiveFormat::TarGz,
+            recommended_vram_mb: None,
+            entrypoint: Some("onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so.1.31.1".to_string()),
+        },
+        // Silero VAD ONNX 모델 (snakers4/silero-vad v6.3)
+        ManifestAsset {
+            id: DEFAULT_SILERO_VAD_MODEL_ID.to_string(),
+            kind: AssetKind::Model,
+            component: RuntimeComponent::VisionModel,
+            version: "6.3".to_string(),
+            os: None,
+            arch: None,
+            backend: None,
+            url: "https://raw.githubusercontent.com/snakers4/silero-vad/v6.3/src/silero_vad/data/silero_vad.onnx".to_string(),
+            sha256: "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31".to_string(),
+            size_bytes: 2_204_103,
+            archive_format: ArchiveFormat::Raw,
+            recommended_vram_mb: None,
+            entrypoint: Some("silero_vad.onnx".to_string()),
+        },
+    ];
+
     for (os, ext, fmt) in [
         (TargetOs::Windows, ".exe", ArchiveFormat::Zip),
         (TargetOs::Linux, "", ArchiveFormat::TarGz),
@@ -349,32 +466,6 @@ pub fn default_catalog() -> ManifestCatalog {
             BackendKind::Rocm,
             BackendKind::Cpu,
         ] {
-            let vram = if backend.is_gpu() { Some(4096) } else { None };
-            assets.push(ManifestAsset {
-                id: format!("whisper-{}-{}-x86_64", backend.as_str(), os.as_str()),
-                kind: AssetKind::Runtime,
-                component: RuntimeComponent::Whisper,
-                version: "0.0.0-placeholder".to_string(),
-                os: Some(os),
-                arch: Some(TargetArch::X86_64),
-                backend: Some(backend),
-                url: format!(
-                    "https://releases.videotool.invalid/runtimes/whisper-{}-{}-x86_64.{}",
-                    backend.as_str(),
-                    os.as_str(),
-                    if fmt == ArchiveFormat::Zip {
-                        "zip"
-                    } else {
-                        "tar.gz"
-                    }
-                ),
-                sha256: PLACEHOLDER_SHA256.to_string(),
-                size_bytes: 0,
-                archive_format: fmt,
-                recommended_vram_mb: vram,
-                entrypoint: Some(format!("whisper-cli{ext}")),
-            });
-
             assets.push(ManifestAsset {
                 id: format!("llama-{}-{}-x86_64", backend.as_str(), os.as_str()),
                 kind: AssetKind::Runtime,
@@ -404,8 +495,8 @@ pub fn default_catalog() -> ManifestCatalog {
 
     ManifestCatalog {
         schema_version: MANIFEST_SCHEMA_VERSION,
-        catalog_version: "2026.12.0-dev".to_string(),
-        min_app_version: Some("0.1.0".to_string()),
+        catalog_version: "2026.12.1".to_string(),
+        min_app_version: Some("0.6.0".to_string()),
         assets,
     }
 }
@@ -430,7 +521,44 @@ mod tests {
         )
         .expect("win cuda whisper");
         assert_eq!(win_cuda.id, "whisper-cuda-windows-x86_64");
-        assert_eq!(win_cuda.entrypoint.as_deref(), Some("whisper-cli.exe"));
+        assert_eq!(
+            win_cuda.entrypoint.as_deref(),
+            Some("Release/whisper-cli.exe")
+        );
+
+        let whisper_model = match_asset(
+            &catalog,
+            RuntimeComponent::WhisperModel,
+            TargetOs::Windows,
+            TargetArch::X86_64,
+            None,
+        )
+        .expect("default whisper model");
+        assert_eq!(whisper_model.id, DEFAULT_WHISPER_MODEL_ID);
+        assert_eq!(
+            whisper_model.entrypoint.as_deref(),
+            Some("ggml-large-v3-turbo-q8_0.bin")
+        );
+
+        let vad_model = match_asset(
+            &catalog,
+            RuntimeComponent::VisionModel,
+            TargetOs::Windows,
+            TargetArch::X86_64,
+            None,
+        )
+        .expect("default silero vad model");
+        assert_eq!(vad_model.id, DEFAULT_SILERO_VAD_MODEL_ID);
+
+        let win_ort = match_asset(
+            &catalog,
+            RuntimeComponent::Ort,
+            TargetOs::Windows,
+            TargetArch::X86_64,
+            Some(BackendKind::Cpu),
+        )
+        .expect("win cpu ort");
+        assert_eq!(win_ort.id, "ort-cpu-windows-x86_64");
 
         let linux_rocm = match_asset(
             &catalog,

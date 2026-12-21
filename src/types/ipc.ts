@@ -20,11 +20,18 @@ export interface AppConfig {
   };
   vad: {
     threshold: number;
+    minSpeechMs: number;
     minSilenceMs: number;
+    speechPadMs: number;
+    maxSpeechS: number;
   };
   whisper: {
     threads: number;
     beamSize: number;
+    bestOf: number;
+    temperature: number;
+    noSpeechThreshold: number;
+    entropyThreshold: number;
   };
   runtime?: {
     manifestUrl?: string;

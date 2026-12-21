@@ -5,6 +5,7 @@ pub mod jobs;
 pub mod media;
 pub mod paths;
 pub mod runtime;
+pub mod stt;
 pub mod subtitle;
 
 use config::{load_or_init_config, ConfigLoadResult};
@@ -98,6 +99,7 @@ pub fn run() {
             commands::runtime::prepare_runtime_asset,
             commands::runtime::check_backend_health,
             commands::runtime::dismiss_fallback_notice,
+            commands::stt::start_stt_job,
         ])
         .run(tauri::generate_context!())
         .expect("error while running videotool application");

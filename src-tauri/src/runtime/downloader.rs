@@ -428,9 +428,19 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<(), RuntimeErr
 
         let entry_type = entry.header().entry_type();
         if entry_type.is_symlink() || entry_type.is_hard_link() {
-            return Err(RuntimeError::UnsafeArchivePath(
-                entry_path.to_string_lossy().into_owned(),
-            ));
+            // 리눅스 공유 라이브러리(.so -> .so.1.31.1)의 안전한 동일 디렉터리 상대 심볼릭 링크만 건너뛰고,
+            // 상위 디렉터리 탈출(..)이나 절대 경로 링크는 보안 오류로 차단한다.
+            let link_target = entry
+                .link_name()
+                .map_err(|err| RuntimeError::Archive(format!("tar.gz 링크 대상 읽기 실패: {err}")))?;
+            match link_target.as_deref() {
+                Some(target) if validate_relative_path(target).is_ok() => continue,
+                _ => {
+                    return Err(RuntimeError::UnsafeArchivePath(
+                        entry_path.to_string_lossy().into_owned(),
+                    ));
+                }
+            }
         }
 
         let out_path = dest_dir.join(&entry_path);
