@@ -83,7 +83,6 @@ pub fn run() {
             commands::reload_config,
             commands::jobs::get_current_job,
             commands::jobs::cancel_current_job,
-            commands::jobs::start_mock_job,
             commands::media::check_ffmpeg_status,
             commands::media::ensure_ffmpeg_runtime,
             commands::media::load_media_files,

@@ -818,8 +818,9 @@ pub fn terminate_process_tree(_pid: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// 플랫폼별 장시간 대기 하위 프로세스 생성 헬퍼 (Phase 1 검증 및 테스트용).
-pub fn build_sleep_subprocess(seconds: u32) -> Command {
+/// 플랫폼별 장시간 대기 하위 프로세스 생성 헬퍼 (단위 테스트용).
+#[cfg(test)]
+fn build_sleep_subprocess(seconds: u32) -> Command {
     #[cfg(windows)]
     {
         let mut cmd = Command::new("powershell.exe");
