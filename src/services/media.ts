@@ -64,7 +64,7 @@ export async function pickExportDirectory(): Promise<string | null> {
   }
 
   const selected = await open({
-    title: "내보내기 저장 폴더 선택",
+    title: "저장 폴더 선택",
     multiple: false,
     directory: true,
   });

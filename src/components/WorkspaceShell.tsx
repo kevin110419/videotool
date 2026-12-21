@@ -25,21 +25,21 @@ const WORKSPACES: readonly WorkspaceDefinition[] = [
     label: "동영상 편집",
     heading: "동영상 편집 작업 영역",
     summary:
-      "원본 동영상 불러오기, 기본 재생·타임라인 탐색, 수동 단일 트랙 컷 편집 및 내보내기 독립 작업 공간입니다.",
+      "원본 동영상 불러오기, 기본 재생·타임라인 탐색, 수동 단일 트랙 컷 편집 및 저장 독립 작업 공간입니다.",
   },
   {
     id: "stt",
     label: "STT 자막",
     heading: "STT 자동 자막 생성 작업 영역",
     summary:
-      "동영상 오디오에서 Silero VAD와 whisper.cpp 기반으로 언어 자동 인식 자막을 생성하고 편집·내보내기하는 독립 작업 공간입니다.",
+      "동영상 오디오에서 Silero VAD와 whisper.cpp 기반으로 언어 자동 인식 자막을 생성하고 편집·저장하는 독립 작업 공간입니다.",
   },
   {
     id: "translate",
     label: "자막 번역",
     heading: "로컬 LLM 자막 번역 작업 영역",
     summary:
-      "외부 자막 파일 또는 STT 자막을 로컬 llama.cpp 모델로 문맥 유지 번역하고 내보내기하는 독립 작업 공간입니다.",
+      "외부 자막 파일 또는 STT 자막을 로컬 llama.cpp 모델로 문맥 유지 번역하고 저장하는 독립 작업 공간입니다.",
   },
 ];
 

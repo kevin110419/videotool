@@ -115,7 +115,7 @@ const SAMPLE_MKV_HEVC: MediaMetadata = {
   playbackStrategy: "needs_proxy",
   proxyPlan: "transcode_h264",
   playbackNotice:
-    "비디오 코덱(hevc/yuv420p10le)은 WebView 직접 재생을 지원하지 않아 720p H.264/AAC 경량 프록시로 변환하여 재생합니다.",
+    "비디오 코덱(hevc/yuv420p10le)은 WebView 직접 재생을 지원하지 않아 720p H.264/AAC로 인코딩하여 재생합니다.",
   streamKey: "media-mkv",
 };
 
@@ -264,11 +264,11 @@ describe("EditWorkspace", () => {
           ok: true,
           data: {
             jobId: "job-proxy-1",
-            name: "미리보기 프록시 준비 (hdr.mkv)",
+            name: "미리보기 인코딩 준비 (hdr.mkv)",
             kind: "general",
             status: "running",
             progress: 10,
-            stage: "경량 H.264 미리보기 프록시 생성 중...",
+            stage: "H.264 미리보기 인코딩 중...",
           },
         });
       }
@@ -309,7 +309,7 @@ describe("EditWorkspace", () => {
           playbackStrategy: "proxy_ready",
           streamKey: "proxy-media-mkv",
           playbackNotice:
-            "경량 H.264/AAC 프록시로 재생 중입니다. 원본 파일은 변경되지 않았습니다.",
+            "H.264/AAC 인코딩으로 재생 중입니다. 원본 파일은 변경되지 않았습니다.",
         },
       });
     });

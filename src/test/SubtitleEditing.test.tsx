@@ -257,8 +257,8 @@ describe("Phase 4 Subtitle Timeline, Overlay, Editing, and SRT I/O", () => {
       "수정된 실시간 오버레이 자막",
     );
 
-    // 3) PRESET-02 SRT 내보내기 IPC 호출 검증
-    await user.click(screen.getByRole("button", { name: "SRT 내보내기" }));
+    // 3) PRESET-02 SRT 저장 IPC 호출 검증
+    await user.click(screen.getByRole("button", { name: "SRT 저장" }));
 
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("export_subtitle_file", {
@@ -276,7 +276,7 @@ describe("Phase 4 Subtitle Timeline, Overlay, Editing, and SRT I/O", () => {
     });
 
     expect(
-      screen.getByText("자막 2개 세그먼트를 SRT(UTF-8)로 내보냈습니다."),
+      screen.getByText("자막 2개 세그먼트를 SRT(UTF-8)로 저장했습니다."),
     ).toBeInTheDocument();
     expect(screen.getByText("C:\\subs\\talk_edited.srt")).toBeInTheDocument();
   });

@@ -99,7 +99,7 @@ pub fn resolve_export_clips(
 ) -> Result<Vec<ResolvedExportClip>, MediaError> {
     if clips.is_empty() {
         return Err(MediaError::InvalidExportInput(
-            "내보낼 클립이 없습니다.".to_string(),
+            "저장할 클립이 없습니다.".to_string(),
         ));
     }
 
@@ -150,7 +150,7 @@ pub fn check_stream_compatibility(clips: &[ResolvedExportClip]) -> Compatibility
         return CompatibilityReport {
             compatible: true,
             mismatches: Vec::new(),
-            summary: "단일 클립으로 무손실 내보내기가 가능합니다.".to_string(),
+            summary: "단일 클립으로 무손실 저장이 가능합니다.".to_string(),
         };
     }
 
@@ -641,7 +641,7 @@ async fn execute_individual_cuts(
         ctx.register_temp_path(temp_output.clone());
 
         let stage = format!(
-            "개별 컷 내보내기 ({}/{total_clips}): {}",
+            "개별 컷 저장 ({}/{total_clips}): {}",
             idx + 1,
             clip.metadata.file_name
         );
@@ -667,7 +667,7 @@ async fn execute_individual_cuts(
         final_paths.push(final_path);
     }
 
-    ctx.report_progress(98, "개별 컷 내보내기를 마무리하는 중...");
+    ctx.report_progress(98, "개별 컷 저장을 마무리하는 중...");
     Ok(final_paths)
 }
 

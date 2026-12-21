@@ -265,14 +265,14 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         (shouldForceTranscode && attempted !== "transcode"))
     ) {
       setDecodeError(
-        "WebView에서 원본 코덱을 직접 디코딩하지 못해 FFmpeg 경량 프록시 변환으로 자동 전환합니다.",
+        "WebView에서 원본 코덱을 직접 디코딩하지 못해 FFmpeg 인코딩 변환으로 자동 전환합니다.",
       );
       void requestProxy(media.id, { forceTranscode: shouldForceTranscode });
       return;
     }
 
     setDecodeError(
-      "동영상을 재생하지 못했습니다. 경량 H.264 프록시로 변환하여 다시 시도해 주세요.",
+      "동영상을 재생하지 못했습니다. H.264 인코딩으로 변환하여 다시 시도해 주세요.",
     );
   };
 
@@ -315,7 +315,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
               <>
                 <p className="text-sm font-medium text-zinc-200">
                   {isJobRunning
-                    ? "WebView 호환 경량 프록시를 준비하는 중입니다..."
+                    ? "WebView 호환 인코딩 영상을 준비하는 중입니다..."
                     : "WebView 직접 재생이 지원되지 않는 코덱/컨테이너입니다."}
                 </p>
                 {media.playbackNotice && (
@@ -329,7 +329,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
                     onClick={() => void requestProxy(media.id)}
                     className="min-h-8 rounded-md border border-blue-700 bg-blue-950/70 px-3 py-1.5 text-xs font-medium text-blue-100 hover:bg-blue-900/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
                   >
-                    경량 프록시 생성
+                    인코딩 변환
                   </button>
                 )}
               </>
@@ -372,7 +372,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
               }
               className="min-h-8 shrink-0 rounded border border-amber-600/80 bg-amber-900/60 px-2.5 py-1 text-xs font-medium text-amber-100 hover:bg-amber-800/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
             >
-              H.264 프록시 재생 시도
+              H.264 인코딩 재생 시도
             </button>
           )}
         </div>

@@ -93,21 +93,21 @@ pub fn check_ffmpeg_status(state: State<'_, AppState>) -> IpcResponse<FfmpegStat
 }
 
 #[tauri::command]
-pub fn ensure_ffmpeg_runtime(
+pub async fn ensure_ffmpeg_runtime(
     state: State<'_, AppState>,
     app: AppHandle,
     on_event: Channel<JobSnapshot>,
-) -> IpcResponse<EnsureFfmpegResult> {
+) -> Result<IpcResponse<EnsureFfmpegResult>, ()> {
     if resolve_tools_from_state(&state).is_ok() {
-        return IpcResponse::ok(EnsureFfmpegResult {
+        return Ok(IpcResponse::ok(EnsureFfmpegResult {
             already_available: true,
             job: None,
-        });
+        }));
     }
 
     let source = match downloader::FfmpegDownloadSource::default_for_current_platform() {
         Ok(src) => src,
-        Err(msg) => return IpcResponse::err("FFMPEG_PLATFORM_UNSUPPORTED", msg, None),
+        Err(msg) => return Ok(IpcResponse::err("FFMPEG_PLATFORM_UNSUPPORTED", msg, None)),
     };
 
     let sink: Arc<dyn JobEventSink> = Arc::new(TauriJobEventSink {
@@ -138,13 +138,13 @@ pub fn ensure_ffmpeg_runtime(
         },
     );
 
-    match result {
+    Ok(match result {
         Ok(handle) => IpcResponse::ok(EnsureFfmpegResult {
             already_available: false,
             job: Some(handle.initial_snapshot),
         }),
         Err(err) => map_job_error(err),
-    }
+    })
 }
 
 #[tauri::command]
@@ -258,20 +258,20 @@ pub async fn probe_media_keyframes(
 }
 
 #[tauri::command]
-pub fn prepare_media_proxy(
+pub async fn prepare_media_proxy(
     state: State<'_, AppState>,
     app: AppHandle,
     on_event: Channel<JobSnapshot>,
     media_id: String,
     force_transcode: Option<bool>,
-) -> IpcResponse<JobSnapshot> {
+) -> Result<IpcResponse<JobSnapshot>, ()> {
     let Some(entry) = state.media_registry.get(&media_id) else {
-        return map_media_error(MediaError::MediaNotFound(media_id));
+        return Ok(map_media_error(MediaError::MediaNotFound(media_id)));
     };
 
     let tools = match resolve_tools_from_state(&state) {
         Ok(tools) => tools,
-        Err(err) => return map_media_error(err),
+        Err(err) => return Ok(map_media_error(err)),
     };
 
     let plan = proxy::select_fallback_proxy_plan(&entry.metadata, force_transcode.unwrap_or(false));
@@ -289,7 +289,7 @@ pub fn prepare_media_proxy(
     });
 
     let registry = state.media_registry.clone();
-    let job_name = format!("미리보기 프록시 준비 ({})", entry.metadata.file_name);
+    let job_name = format!("미리보기 인코딩 준비 ({})", entry.metadata.file_name);
     let source_path = entry.source_path;
     let duration_sec = entry.metadata.duration_sec;
 
@@ -316,10 +316,10 @@ pub fn prepare_media_proxy(
             })
         });
 
-    match result {
+    Ok(match result {
         Ok(handle) => IpcResponse::ok(handle.initial_snapshot),
         Err(err) => map_job_error(err),
-    }
+    })
 }
 
 #[tauri::command]
@@ -336,38 +336,38 @@ pub fn check_export_compatibility(
 }
 
 #[tauri::command]
-pub fn start_export_job(
+pub async fn start_export_job(
     state: State<'_, AppState>,
     app: AppHandle,
     on_event: Channel<JobSnapshot>,
     request: export::ExportRequest,
-) -> IpcResponse<JobSnapshot> {
+) -> Result<IpcResponse<JobSnapshot>, ()> {
     let output_dir_trimmed = request.output_dir.trim();
     if output_dir_trimmed.is_empty() {
-        return map_media_error(MediaError::InvalidExportInput(
-            "내보내기 저장 폴더를 선택해 주세요.".to_string(),
-        ));
+        return Ok(map_media_error(MediaError::InvalidExportInput(
+            "저장 폴더를 선택해 주세요.".to_string(),
+        )));
     }
 
     let resolved = match export::resolve_export_clips(&state.media_registry, &request.clips) {
         Ok(resolved) => resolved,
-        Err(err) => return map_media_error(err),
+        Err(err) => return Ok(map_media_error(err)),
     };
 
     let tools = match resolve_tools_from_state(&state) {
         Ok(tools) => tools,
-        Err(err) => return map_media_error(err),
+        Err(err) => return Ok(map_media_error(err)),
     };
 
     let use_reencode = if request.mode == export::ExportMode::Merge {
         let compat = export::check_stream_compatibility(&resolved);
         if !compat.compatible {
             if !request.allow_reencode {
-                return IpcResponse::err(
+                return Ok(IpcResponse::err(
                     "EXPORT_INCOMPATIBLE_STREAMS",
                     compat.summary,
                     None,
-                );
+                ));
             }
             true
         } else {
@@ -384,9 +384,9 @@ pub fn start_export_job(
     let output_dir = PathBuf::from(output_dir_trimmed);
     let mode = request.mode;
     let job_name = match (mode, use_reencode) {
-        (export::ExportMode::Merge, false) => "무손실 영상 병합 내보내기",
-        (export::ExportMode::Merge, true) => "정밀 재인코딩 영상 병합 내보내기 (MKV)",
-        (export::ExportMode::IndividualCuts, _) => "개별 컷 일괄 내보내기",
+        (export::ExportMode::Merge, false) => "무손실 영상 병합 저장",
+        (export::ExportMode::Merge, true) => "정밀 재인코딩 영상 병합 저장 (MKV)",
+        (export::ExportMode::IndividualCuts, _) => "개별 컷 일괄 저장",
     };
 
     let result = state
@@ -407,10 +407,10 @@ pub fn start_export_job(
             })
         });
 
-    match result {
+    Ok(match result {
         Ok(handle) => IpcResponse::ok(handle.initial_snapshot),
         Err(err) => map_job_error(err),
-    }
+    })
 }
 
 fn normalize_local_path(path: &std::path::Path) -> PathBuf {
@@ -429,13 +429,13 @@ fn normalize_local_path(path: &std::path::Path) -> PathBuf {
 
 fn proxy_ready_notice(plan: ProxyPlan, from_cache: bool) -> String {
     let mode = match plan {
-        ProxyPlan::RemuxOnly => "MP4 리먹싱 프록시",
-        ProxyPlan::RemuxAudioAac => "비디오 복사 + AAC 오디오 프록시",
-        ProxyPlan::TranscodeH264 | ProxyPlan::None => "경량 H.264/AAC 프록시",
+        ProxyPlan::RemuxOnly => "MP4 리먹싱",
+        ProxyPlan::RemuxAudioAac => "비디오 복사 + AAC 오디오 인코딩",
+        ProxyPlan::TranscodeH264 | ProxyPlan::None => "H.264/AAC 인코딩",
     };
     if from_cache {
-        format!("{mode}(캐시 재사용)로 재생 중입니다. 원본 파일은 변경되지 않았습니다.")
+        format!("{mode}(캐시 재사용)으로 재생 중입니다. 원본 파일은 변경되지 않았습니다.")
     } else {
-        format!("{mode}로 재생 중입니다. 원본 파일은 변경되지 않았습니다.")
+        format!("{mode}으로 재생 중입니다. 원본 파일은 변경되지 않았습니다.")
     }
 }

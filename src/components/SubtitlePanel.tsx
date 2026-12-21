@@ -242,7 +242,7 @@ export function SubtitlePanel({
             onClick={() => void exportToDialog(activeMediaFileName)}
             className="min-h-8 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-400 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {exporting ? "내보내는 중..." : "SRT 내보내기"}
+            {exporting ? "저장 중..." : "SRT 저장"}
           </button>
         </div>
       </div>
@@ -271,7 +271,7 @@ export function SubtitlePanel({
         >
           <div className="space-y-0.5">
             <p className="font-medium">
-              자막 {lastExportResult.segmentCount}개 세그먼트를 SRT(UTF-8)로 내보냈습니다.
+              자막 {lastExportResult.segmentCount}개 세그먼트를 SRT(UTF-8)로 저장했습니다.
             </p>
             <p className="break-all font-mono text-[11px] text-emerald-100/90">
               {lastExportResult.path}

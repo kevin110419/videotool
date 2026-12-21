@@ -386,7 +386,7 @@ export const useMediaStore = create<MediaStoreState>()(
           state.error =
             err instanceof Error
               ? err.message
-              : "경량 프록시 생성을 시작하지 못했습니다.";
+              : "인코딩 변환을 시작하지 못했습니다.";
         });
       }
     },

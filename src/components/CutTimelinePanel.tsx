@@ -38,9 +38,6 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
   const setMarkOut = useTimelineStore((s) => s.setMarkOut);
   const clearMarks = useTimelineStore((s) => s.clearMarks);
   const addClipFromInOut = useTimelineStore((s) => s.addClipFromInOut);
-  const applyInOutToSelectedClip = useTimelineStore(
-    (s) => s.applyInOutToSelectedClip,
-  );
   const splitClipAt = useTimelineStore((s) => s.splitClipAt);
   const deleteClip = useTimelineStore((s) => s.deleteClip);
   const reorderClip = useTimelineStore((s) => s.reorderClip);
@@ -69,12 +66,6 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
     selectedClip.mediaId === activeMedia.id &&
     currentTime - selectedClip.sourceStartSec >= 0.05 &&
     selectedClip.sourceEndSec - currentTime >= 0.05;
-
-  const canTrimSelected =
-    hasValidMarks &&
-    activeMedia !== null &&
-    selectedClip !== null &&
-    selectedClip.mediaId === activeMedia.id;
 
   const totalTimelineSec = clips.reduce(
     (sum, clip) => sum + Math.max(0, clip.sourceEndSec - clip.sourceStartSec),
@@ -156,7 +147,7 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
             onClick={() => void requestExport("merge")}
             className="min-h-8 rounded-md border border-blue-700/80 bg-blue-950/70 px-3 py-1 text-xs font-medium text-blue-100 hover:bg-blue-900/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {checkingCompatibility ? "호환성 검증 중..." : "병합 내보내기"}
+            {checkingCompatibility ? "호환성 검증 중..." : "병합 저장"}
           </button>
           <button
             type="button"
@@ -164,7 +155,7 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
             onClick={() => void requestExport("individual_cuts")}
             className="min-h-8 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            개별 컷 내보내기
+            개별 컷 저장
           </button>
         </div>
       </div>
@@ -195,14 +186,6 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
             className="min-h-7 rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
           >
             구간 컷 추가
-          </button>
-          <button
-            type="button"
-            disabled={!canTrimSelected}
-            onClick={() => activeMedia && applyInOutToSelectedClip(activeMedia)}
-            className="min-h-7 rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            선택 클립 트림
           </button>
           {(activeMarkIn !== null || activeMarkOut !== null) && (
             <button
@@ -282,7 +265,7 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
         </div>
       )}
 
-      {/* 내보내기 오류 / 완료 안내 */}
+      {/* 저장 오류 / 완료 안내 */}
       {exportError && (
         <div
           role="alert"
@@ -311,7 +294,7 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
                 ? lastExportResult.usedReencode
                   ? "정밀 재인코딩 병합(MKV)이 완료되었습니다."
                   : "무손실 영상 병합이 완료되었습니다."
-                : `개별 컷 ${lastExportResult.outputPaths.length}건 내보내기가 완료되었습니다.`}
+                : `개별 컷 ${lastExportResult.outputPaths.length}건 저장이 완료되었습니다.`}
             </p>
             <ul className="space-y-0.5 font-mono text-[11px] text-emerald-100/90">
               {lastExportResult.outputPaths.map((path) => (

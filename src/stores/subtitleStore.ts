@@ -143,7 +143,7 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
       if (!isTauriRuntime()) {
         set((state) => {
           state.error =
-            "데스크톱 앱(Tauri) 환경에서만 자막 파일을 내보낼 수 있습니다.";
+            "데스크톱 앱(Tauri) 환경에서만 자막 파일을 저장할 수 있습니다.";
         });
         return;
       }
@@ -151,7 +151,7 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
       const { segments, sourcePath } = get();
       if (segments.length === 0) {
         set((state) => {
-          state.error = "내보낼 자막 세그먼트가 없습니다.";
+          state.error = "저장할 자막 세그먼트가 없습니다.";
         });
         return;
       }
@@ -215,7 +215,7 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
           state.error =
             err instanceof Error
               ? err.message
-              : "자막 파일을 내보내지 못했습니다.";
+              : "자막 파일을 저장하지 못했습니다.";
         });
       }
     },

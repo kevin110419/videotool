@@ -200,6 +200,7 @@ videotool/
 |---|---|---|
 | **패키지 매니저** | `pnpm` (프론트엔드) + `Cargo` (Rust) | 의존성 잠금 및 빠른 빌드. |
 | **설치 패키지** | Tauri Bundler — Windows: `NSIS`/`MSI`, Linux: `AppImage`/`.deb` | 기본 설치 파일에는 경량 UI·Rust 코어만 포함하여 초기 다운로드 크기 최소화. |
+| **앱 업데이트 (`추가`, `F-12-1`)** | **Tauri v2 `tauri-plugin-updater` + `tauri-plugin-process`** | 정적 JSON 엔드포인트(`latest.json`) 기반 버전 확인, Ed25519(minisign) 서명 검증, Windows `NSIS`/`MSI` 및 Linux `AppImage` 인앱 업그레이드·재시작 지원(`.deb` 환경은 릴리즈 다운로드 안내 폴백). |
 | **단위 / 통합 테스트** | Rust `cargo test`, Frontend `Vitest` + `Testing Library` | 타임코드 동기화, SRT/ASS/VTT 파싱, 사용자 사전 치환, 컷 후보 시간축 병합, FFmpeg 명령 생성, JSON 청크 파싱 검증. |
 | **E2E / 회귀 테스트** | 합성 테스트 영상(3분할 레이아웃·음성 포함 샘플) 기반 자동 파이프라인 테스트 | 자르기/병합 프레임 정합성, 3분할 장면 탐지 재현율, STT→사전→번역 파이프라인 회귀 검증. |
 

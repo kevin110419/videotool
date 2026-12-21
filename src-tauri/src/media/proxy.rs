@@ -43,7 +43,7 @@ pub fn classify_playback_compatibility(
             PlaybackStrategy::NeedsProxy,
             ProxyPlan::RemuxOnly,
             Some(format!(
-                "컨테이너({})는 브라우저 직접 재생이 불안정하여 무재인코딩 MP4 리먹싱 프록시로 재생합니다.",
+                "컨테이너({})는 브라우저 직접 재생이 불안정하여 무재인코딩 MP4 리먹싱으로 재생합니다.",
                 metadata.container_format
             )),
         );
@@ -55,7 +55,7 @@ pub fn classify_playback_compatibility(
             PlaybackStrategy::NeedsProxy,
             ProxyPlan::RemuxAudioAac,
             Some(format!(
-                "오디오 코덱({audio_desc})은 WebView에서 직접 재생되지 않아 비디오는 복사하고 오디오만 AAC로 변환한 경량 프록시로 재생합니다."
+                "오디오 코덱({audio_desc})은 WebView에서 직접 재생되지 않아 비디오는 복사하고 오디오만 AAC로 인코딩하여 재생합니다."
             )),
         );
     }
@@ -69,7 +69,7 @@ pub fn classify_playback_compatibility(
         PlaybackStrategy::NeedsProxy,
         ProxyPlan::TranscodeH264,
         Some(format!(
-            "비디오 코덱({}{})은 WebView 직접 재생을 지원하지 않아 720p H.264/AAC 경량 프록시로 변환하여 재생합니다.",
+            "비디오 코덱({}{})은 WebView 직접 재생을 지원하지 않아 720p H.264/AAC로 인코딩하여 재생합니다.",
             metadata.video_codec, pix_desc
         )),
     )
@@ -228,7 +228,7 @@ pub async fn generate_proxy_with_job(
 
     if let Ok(meta) = fs::metadata(final_path) {
         if meta.is_file() && meta.len() > 0 {
-            ctx.report_progress(95, "기존 캐시 프록시 파일을 재사용하는 중...");
+            ctx.report_progress(95, "기존 캐시 인코딩 파일을 재사용하는 중...");
             return Ok(final_path.to_path_buf());
         }
     }
@@ -253,8 +253,8 @@ pub async fn generate_proxy_with_job(
 
     let stage_label = match plan {
         ProxyPlan::RemuxOnly => "MP4 컨테이너 리먹싱 중...",
-        ProxyPlan::RemuxAudioAac => "비디오 복사 및 오디오 AAC 프록시 변환 중...",
-        ProxyPlan::TranscodeH264 | ProxyPlan::None => "경량 H.264 미리보기 프록시 생성 중...",
+        ProxyPlan::RemuxAudioAac => "비디오 복사 및 오디오 AAC 인코딩 중...",
+        ProxyPlan::TranscodeH264 | ProxyPlan::None => "H.264 미리보기 인코딩 중...",
     };
     ctx.report_progress(5, stage_label);
 
@@ -278,7 +278,7 @@ pub async fn generate_proxy_with_job(
     .await?;
 
     ctx.check_cancelled()?;
-    ctx.report_progress(97, "프록시 파일을 캐시에 배치하는 중...");
+    ctx.report_progress(97, "인코딩 파일을 캐시에 배치하는 중...");
 
     if final_path.exists() {
         let _ = fs::remove_file(final_path);

@@ -92,14 +92,14 @@ pub fn refresh_hardware_detection(
 }
 
 #[tauri::command]
-pub fn prepare_runtime_asset(
+pub async fn prepare_runtime_asset(
     state: State<'_, AppState>,
     app: AppHandle,
     on_event: Channel<JobSnapshot>,
     component: RuntimeComponent,
     backend: Option<BackendKind>,
     manifest_override: Option<String>,
-) -> IpcResponse<PrepareAssetResponse> {
+) -> Result<IpcResponse<PrepareAssetResponse>, ()> {
     let target_backend = if component.is_backend_specific() {
         Some(backend.unwrap_or_else(|| state.runtime.active_backend()))
     } else {
@@ -109,14 +109,14 @@ pub fn prepare_runtime_asset(
     // 이미 로컬에 설치되어 디스크 검증을 통과한 자산은 네트워크 요청·작업 실행 없이 오프라인으로 즉시 반환한다.
     match lookup_offline_installed_asset(&state.db, component, target_backend) {
         Ok(Some(installed)) => {
-            return IpcResponse::ok(PrepareAssetResponse {
+            return Ok(IpcResponse::ok(PrepareAssetResponse {
                 already_installed: true,
                 installed_asset: Some(installed),
                 job: None,
-            });
+            }));
         }
         Ok(None) => {}
-        Err(err) => return map_runtime_error(err),
+        Err(err) => return Ok(map_runtime_error(err)),
     }
 
     let config_manifest_url = state
@@ -162,14 +162,14 @@ pub fn prepare_runtime_asset(
             })
         });
 
-    match job_result {
+    Ok(match job_result {
         Ok(handle) => IpcResponse::ok(PrepareAssetResponse {
             already_installed: false,
             installed_asset: None,
             job: Some(handle.initial_snapshot),
         }),
         Err(err) => map_runtime_error(RuntimeError::Job(err)),
-    }
+    })
 }
 
 #[tauri::command]

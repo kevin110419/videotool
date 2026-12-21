@@ -49,13 +49,13 @@ function formatPlaybackBadge(media: MediaMetadata): {
 } {
   if (media.playbackStrategy === "proxy_ready") {
     return {
-      label: "경량 프록시",
+      label: "인코딩 재생",
       className: "border-blue-700/80 bg-blue-950/60 text-blue-200",
     };
   }
   if (media.playbackStrategy === "needs_proxy") {
     return {
-      label: "프록시 필요",
+      label: "인코딩 필요",
       className: "border-amber-700/80 bg-amber-950/60 text-amber-200",
     };
   }
@@ -206,7 +206,7 @@ export function EditWorkspace() {
             동영상 편집 작업 영역
           </h2>
           <p className="mt-1 text-xs text-zinc-400">
-            단일 또는 복수 동영상 파일을 불러와 수동 컷 편집(In/Out, 분할, 삭제, 순서 변경) 및 기본 설정 내보내기(병합·개별 컷)를 수행합니다. 원본 파일은 항상 읽기 전용으로 유지됩니다.
+            단일 또는 복수 동영상 파일을 불러와 수동 컷 편집(In/Out, 분할, 삭제, 순서 변경) 및 기본 설정 저장(병합·개별 컷)을 수행합니다. 원본 파일은 항상 읽기 전용으로 유지됩니다.
           </p>
         </div>
 
@@ -456,8 +456,8 @@ export function EditWorkspace() {
                       className="min-h-8 w-full rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       {activeMedia.playbackStrategy === "needs_proxy"
-                        ? "경량 프록시 생성"
-                        : "경량 H.264 프록시로 전환"}
+                        ? "인코딩 변환"
+                        : "H.264 인코딩으로 전환"}
                     </button>
                   </div>
                 )}

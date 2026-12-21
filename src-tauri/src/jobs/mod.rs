@@ -668,7 +668,7 @@ impl JobRunner {
         let active_job_ref = self.active_job.clone();
         let last_snapshot_ref = self.last_snapshot.clone();
 
-        let join_handle = tokio::spawn(async move {
+        let job_future = async move {
             let _ai_guard = ai_guard;
             let cleanup_guard = CleanupGuard { resources };
 
@@ -725,7 +725,12 @@ impl JobRunner {
 
             publish_snapshot(&last_snapshot_ref, &sink, final_snapshot.clone());
             final_snapshot
-        });
+        };
+
+        let join_handle = match tokio::runtime::Handle::try_current() {
+            Ok(handle) => handle.spawn(job_future),
+            Err(_) => tauri::async_runtime::handle().inner().spawn(job_future),
+        };
 
         Ok(RunningJobHandle {
             initial_snapshot,
@@ -1146,5 +1151,32 @@ mod tests {
                 .expect("recorded")
                 .exists()
         );
+    }
+
+    #[test]
+    fn start_job_succeeds_when_called_from_non_tokio_thread() {
+        let temp = TempDir::new().expect("temp dir");
+        let runner = JobRunner::new(temp.path().to_path_buf());
+        let sink = VecEventSink::new();
+
+        let sink_for_thread = sink.clone();
+        let handle = std::thread::spawn(move || {
+            runner
+                .start_job("비동기 외부 스레드 작업", JobKind::General, sink_for_thread, |ctx| {
+                    Box::pin(async move {
+                        ctx.report_progress(50, "실행 중");
+                        Ok(())
+                    })
+                })
+                .expect("start_job must not panic outside a tokio runtime")
+        })
+        .join()
+        .expect("worker thread must not panic");
+
+        let final_state = tauri::async_runtime::block_on(handle.join_handle)
+            .expect("join spawned job");
+        assert_eq!(final_state.status, JobStatus::Completed);
+        assert_eq!(final_state.progress, 100);
+        assert!(sink.snapshot_all().iter().any(|s| s.progress == 50));
     }
 }

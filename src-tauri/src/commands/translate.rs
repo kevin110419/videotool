@@ -26,7 +26,7 @@ impl JobEventSink for TranslateJobEventSink {
 }
 
 #[tauri::command]
-pub fn start_translate_job(
+pub async fn start_translate_job(
     state: State<'_, AppState>,
     app: AppHandle,
     on_event: Channel<JobSnapshot>,
@@ -34,16 +34,16 @@ pub fn start_translate_job(
     file_path: Option<String>,
     segments: Option<Vec<SubtitleSegment>>,
     manifest_override: Option<String>,
-) -> IpcResponse<JobSnapshot> {
+) -> Result<IpcResponse<JobSnapshot>, ()> {
     let (input_segments, resolved_source_path, job_label) = match source {
         TranslateInputSource::ExternalFile => {
             let trimmed = file_path.as_deref().map(str::trim).unwrap_or("");
             if trimmed.is_empty() {
-                return IpcResponse::err(
+                return Ok(IpcResponse::err(
                     "TRANSLATE_INVALID_PATH",
                     "번역할 외부 자막 파일(.srt)을 먼저 선택해 주세요.",
                     None,
-                );
+                ));
             }
             let path = PathBuf::from(trimmed);
             match import_srt_file(&path) {
@@ -56,18 +56,22 @@ pub fn start_translate_job(
                     (doc.segments, doc.source_path, label)
                 }
                 Err(err) => {
-                    return IpcResponse::err("TRANSLATE_SUBTITLE_LOAD_FAILED", err.to_string(), None);
+                    return Ok(IpcResponse::err(
+                        "TRANSLATE_SUBTITLE_LOAD_FAILED",
+                        err.to_string(),
+                        None,
+                    ));
                 }
             }
         }
         TranslateInputSource::SttSubtitles => {
             let segs = segments.unwrap_or_default();
             if segs.is_empty() {
-                return IpcResponse::err(
+                return Ok(IpcResponse::err(
                     "TRANSLATE_EMPTY_SUBTITLES",
                     "번역할 STT 자막 세그먼트가 없습니다.",
                     None,
-                );
+                ));
             }
             let cleaned_path = file_path
                 .map(|p| p.trim().to_string())
@@ -118,7 +122,7 @@ pub fn start_translate_job(
         },
     );
 
-    match job_result {
+    Ok(match job_result {
         Ok(handle) => IpcResponse::ok(handle.initial_snapshot),
         Err(JobError::AlreadyRunning { active_job_id }) => IpcResponse::err(
             "JOB_ALREADY_RUNNING",
@@ -131,5 +135,5 @@ pub fn start_translate_job(
             None,
         ),
         Err(err) => IpcResponse::err("TRANSLATE_JOB_START_FAILED", err.to_string(), None),
-    }
+    })
 }

@@ -222,7 +222,7 @@ describe("SttWorkspace independent workflow (Phase 6)", () => {
     ).toBeInTheDocument();
     expect(useSubtitleStore.getState().segments).toHaveLength(2);
     expect(
-      screen.getByRole("button", { name: "SRT 내보내기" }),
+      screen.getByRole("button", { name: "SRT 저장" }),
     ).toBeEnabled();
   });
 });

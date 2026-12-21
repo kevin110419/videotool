@@ -148,7 +148,7 @@ describe("Phase 3 Cut Editing and Export", () => {
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   });
 
-  it("supports In/Out cut creation, trim, split, delete, and drag-and-drop reorder synced with store", async () => {
+  it("supports In/Out cut creation, split, delete, and drag-and-drop reorder synced with store", async () => {
     const user = userEvent.setup();
     render(<EditWorkspace />);
 
@@ -156,8 +156,11 @@ describe("Phase 3 Cut Editing and Export", () => {
     expect(useTimelineStore.getState().clips).toHaveLength(2);
     expect(screen.getByTestId("timeline-clip-0")).toHaveTextContent("intro.mp4");
     expect(screen.getByTestId("timeline-clip-1")).toHaveTextContent("main.mkv");
+    expect(
+      screen.queryByRole("button", { name: "선택 클립 트림" }),
+    ).not.toBeInTheDocument();
 
-    // 1) In/Out 지정 후 선택 클립 트림 (intro.mp4: 2s ~ 12s)
+    // 1) In/Out 지정 후 구간 컷 추가 (intro.mp4: 2s ~ 12s)
     act(() => {
       useMediaStore.getState().setCurrentTime(2);
     });
@@ -169,28 +172,29 @@ describe("Phase 3 Cut Editing and Export", () => {
     await user.click(screen.getByRole("button", { name: "Out 지정" }));
     expect(screen.getByTestId("inout-readout")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "선택 클립 트림" }));
-    expect(useTimelineStore.getState().clips[0].sourceStartSec).toBeCloseTo(2, 3);
-    expect(useTimelineStore.getState().clips[0].sourceEndSec).toBeCloseTo(12, 3);
+    await user.click(screen.getByRole("button", { name: "구간 컷 추가" }));
+    expect(useTimelineStore.getState().clips).toHaveLength(3);
+    expect(useTimelineStore.getState().clips[2].sourceStartSec).toBeCloseTo(2, 3);
+    expect(useTimelineStore.getState().clips[2].sourceEndSec).toBeCloseTo(12, 3);
 
-    // 2) 분할(Split): 재생 헤드 7s에서 첫 번째 클립을 [2..7], [7..12]로 분할
+    // 2) 분할(Split): 재생 헤드 7s에서 새로 추가된 세 번째 클립을 [2..7], [7..12]로 분할
     act(() => {
       useMediaStore.getState().setCurrentTime(7);
     });
     await user.click(screen.getByRole("button", { name: "분할" }));
-    expect(useTimelineStore.getState().clips).toHaveLength(3);
-    expect(useTimelineStore.getState().clips[0].sourceEndSec).toBeCloseTo(7, 3);
-    expect(useTimelineStore.getState().clips[1].sourceStartSec).toBeCloseTo(7, 3);
-    expect(useTimelineStore.getState().clips[1].sourceEndSec).toBeCloseTo(12, 3);
+    expect(useTimelineStore.getState().clips).toHaveLength(4);
+    expect(useTimelineStore.getState().clips[2].sourceEndSec).toBeCloseTo(7, 3);
+    expect(useTimelineStore.getState().clips[3].sourceStartSec).toBeCloseTo(7, 3);
+    expect(useTimelineStore.getState().clips[3].sourceEndSec).toBeCloseTo(12, 3);
 
-    // 3) 드래그 앤 드롭으로 3번째 클립(main.mkv)을 맨 앞(index 0)으로 순서 변경
+    // 3) 드래그 앤 드롭으로 2번째 클립(main.mkv)을 맨 앞(index 0)으로 순서 변경
     const dataTransfer = {
       effectAllowed: "move",
       dropEffect: "move",
       setData: vi.fn(),
-      getData: vi.fn(() => "2"),
+      getData: vi.fn(() => "1"),
     };
-    fireEvent.dragStart(screen.getByTestId("timeline-clip-2"), { dataTransfer });
+    fireEvent.dragStart(screen.getByTestId("timeline-clip-1"), { dataTransfer });
     fireEvent.dragOver(screen.getByTestId("timeline-clip-0"), { dataTransfer });
     fireEvent.drop(screen.getByTestId("timeline-clip-0"), { dataTransfer });
 
@@ -205,7 +209,7 @@ describe("Phase 3 Cut Editing and Export", () => {
     expect(useTimelineStore.getState().clips[1].fileName).toBe("main.mkv");
 
     await user.click(screen.getByRole("button", { name: "클립 삭제" }));
-    expect(useTimelineStore.getState().clips).toHaveLength(2);
+    expect(useTimelineStore.getState().clips).toHaveLength(3);
     expect(
       useTimelineStore
         .getState()
@@ -252,7 +256,7 @@ describe("Phase 3 Cut Editing and Export", () => {
           ok: true,
           data: {
             jobId: "export-1",
-            name: "정밀 재인코딩 영상 병합 내보내기 (MKV)",
+            name: "정밀 재인코딩 영상 병합 저장 (MKV)",
             kind: "general",
             status: "running",
             progress: 0,
@@ -265,7 +269,7 @@ describe("Phase 3 Cut Editing and Export", () => {
 
     render(<EditWorkspace />);
 
-    await user.click(screen.getByRole("button", { name: "병합 내보내기" }));
+    await user.click(screen.getByRole("button", { name: "병합 저장" }));
 
     // 불일치 확인 대화상자가 표시되고, 아직 start_export_job은 호출되지 않아야 한다.
     expect(
@@ -328,11 +332,11 @@ describe("Phase 3 Cut Editing and Export", () => {
           ok: true,
           data: {
             jobId: "export-2",
-            name: "개별 컷 일괄 내보내기",
+            name: "개별 컷 일괄 저장",
             kind: "general",
             status: "running",
             progress: 0,
-            stage: "개별 컷 내보내기 (1/2)",
+            stage: "개별 컷 저장 (1/2)",
           },
         };
       }
@@ -340,7 +344,7 @@ describe("Phase 3 Cut Editing and Export", () => {
     });
 
     render(<EditWorkspace />);
-    await user.click(screen.getByRole("button", { name: "개별 컷 내보내기" }));
+    await user.click(screen.getByRole("button", { name: "개별 컷 저장" }));
 
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith(

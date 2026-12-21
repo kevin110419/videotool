@@ -53,7 +53,6 @@ export interface TimelineStoreState {
   setMarkOut: (mediaId: string, timeSec: number) => void;
   clearMarks: () => void;
   addClipFromInOut: (media: MediaMetadata) => boolean;
-  applyInOutToSelectedClip: (media: MediaMetadata) => boolean;
   splitClipAt: (clipId: string, splitTimeSec: number) => boolean;
   deleteClip: (clipId: string) => void;
   reorderClip: (fromIndex: number, toIndex: number) => void;
@@ -245,36 +244,6 @@ export const useTimelineStore = create<TimelineStoreState>()(
       return true;
     },
 
-    applyInOutToSelectedClip: (media) => {
-      const current = get();
-      const range = resolveInOutRange(current, media);
-      const selected = current.clips.find(
-        (clip) => clip.id === current.selectedClipId,
-      );
-      if (!selected || selected.mediaId !== media.id || !range) {
-        set((state) => {
-          state.exportError =
-            "현재 미디어의 클립을 선택하고 유효한 In/Out 구간을 지정해 주세요.";
-        });
-        return false;
-      }
-
-      set((state) => {
-        const target = state.clips.find(
-          (clip) => clip.id === state.selectedClipId,
-        );
-        if (target) {
-          target.sourceStartSec = range.startSec;
-          target.sourceEndSec = range.endSec;
-        }
-        state.markMediaId = null;
-        state.markInSec = null;
-        state.markOutSec = null;
-        state.exportError = null;
-      });
-      return true;
-    },
-
     splitClipAt: (clipId, splitTimeSec) => {
       const current = get();
       const idx = current.clips.findIndex((clip) => clip.id === clipId);
@@ -355,7 +324,7 @@ export const useTimelineStore = create<TimelineStoreState>()(
       if (!isTauriRuntime()) {
         set((state) => {
           state.exportError =
-            "데스크톱 앱(Tauri) 환경에서만 영상 내보내기를 실행할 수 있습니다.";
+            "데스크톱 앱(Tauri) 환경에서만 영상 저장을 실행할 수 있습니다.";
         });
         return;
       }
@@ -363,7 +332,7 @@ export const useTimelineStore = create<TimelineStoreState>()(
       const clips = get().clips;
       if (clips.length === 0) {
         set((state) => {
-          state.exportError = "타임라인에 내보낼 클립이 없습니다.";
+          state.exportError = "타임라인에 저장할 클립이 없습니다.";
         });
         return;
       }
@@ -441,7 +410,7 @@ export const useTimelineStore = create<TimelineStoreState>()(
           state.exportError =
             err instanceof Error
               ? err.message
-              : "내보내기 작업을 시작하지 못했습니다.";
+              : "저장 작업을 시작하지 못했습니다.";
         });
       }
     },

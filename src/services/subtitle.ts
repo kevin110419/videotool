@@ -70,7 +70,7 @@ export async function pickSubtitleSaveFile(
   }
 
   const selected = await save({
-    title: "자막 파일 내보내기 (SRT · UTF-8)",
+    title: "자막 파일 저장 (SRT · UTF-8)",
     defaultPath,
     filters: [
       {

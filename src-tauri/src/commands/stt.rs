@@ -25,29 +25,29 @@ impl JobEventSink for SttJobEventSink {
 }
 
 #[tauri::command]
-pub fn start_stt_job(
+pub async fn start_stt_job(
     state: State<'_, AppState>,
     app: AppHandle,
     on_event: Channel<JobSnapshot>,
     media_path: String,
     manifest_override: Option<String>,
-) -> IpcResponse<JobSnapshot> {
+) -> Result<IpcResponse<JobSnapshot>, ()> {
     let trimmed = media_path.trim();
     if trimmed.is_empty() {
-        return IpcResponse::err(
+        return Ok(IpcResponse::err(
             "STT_INVALID_PATH",
             "STT를 실행할 동영상 파일을 먼저 선택해 주세요.",
             None,
-        );
+        ));
     }
 
     let source_path = PathBuf::from(trimmed);
     if !source_path.is_file() {
-        return IpcResponse::err(
+        return Ok(IpcResponse::err(
             "STT_FILE_NOT_FOUND",
             format!("동영상 파일을 찾을 수 없습니다: {trimmed}"),
             None,
-        );
+        ));
     }
 
     let file_label = source_path
@@ -99,7 +99,7 @@ pub fn start_stt_job(
         },
     );
 
-    match job_result {
+    Ok(match job_result {
         Ok(handle) => IpcResponse::ok(handle.initial_snapshot),
         Err(JobError::AlreadyRunning { active_job_id }) => IpcResponse::err(
             "JOB_ALREADY_RUNNING",
@@ -112,5 +112,5 @@ pub fn start_stt_job(
             None,
         ),
         Err(err) => IpcResponse::err("STT_JOB_START_FAILED", err.to_string(), None),
-    }
+    })
 }

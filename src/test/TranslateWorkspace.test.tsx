@@ -220,7 +220,7 @@ describe("TranslateWorkspace independent workflow (Phase 7)", () => {
       screen.getByDisplayValue("로컬 LLM 번역이 동작합니다."),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "SRT 내보내기" }),
+      screen.getByRole("button", { name: "SRT 저장" }),
     ).toBeEnabled();
   });
 
