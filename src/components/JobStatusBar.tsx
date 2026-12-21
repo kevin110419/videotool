@@ -66,7 +66,7 @@ export function JobStatusBar() {
   return (
     <footer
       aria-label="작업 실행 상태"
-      className="border-t border-zinc-800 bg-zinc-900/90 px-6 py-3"
+      className="sticky bottom-0 z-30 border-t border-zinc-800 bg-zinc-900/95 px-6 py-3 shadow-[0_-4px_16px_rgba(0,0,0,0.45)] backdrop-blur-sm"
     >
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-2">
         {error && (

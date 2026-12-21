@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+@layer base {
+  html {
+    scroll-padding-block-end: 6rem;
+  }
+}
+
 @layer components {
   .workspace-tab {
     position: relative;
