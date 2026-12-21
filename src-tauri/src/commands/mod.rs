@@ -1,7 +1,9 @@
 pub mod jobs;
 pub mod media;
 pub mod runtime;
+pub mod stt;
 pub mod subtitle;
+pub mod translate;
 
 use crate::config::{load_or_init_config, AppConfig};
 use crate::AppState;

@@ -469,8 +469,8 @@ mod tests {
             }
         }"#;
 
-        let meta =
-            parse_ffprobe_json(json, Path::new("C:\\videos\\sample.mp4"), 0).expect("parse mp4");
+        let sample_path = Path::new("videos").join("sample.mp4");
+        let meta = parse_ffprobe_json(json, &sample_path, 0).expect("parse mp4");
 
         assert_eq!(meta.file_name, "sample.mp4");
         assert_eq!(meta.width, 1920);

@@ -81,7 +81,10 @@ pub struct RuntimeManager {
 
 impl RuntimeManager {
     pub fn initialize() -> Self {
-        let hardware = detect_hardware();
+        Self::with_hardware(detect_hardware())
+    }
+
+    pub fn with_hardware(hardware: HardwareReport) -> Self {
         let active_backend = hardware.recommended_backend;
         Self {
             state: Mutex::new(RuntimeState {

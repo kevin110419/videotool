@@ -1018,9 +1018,12 @@ mod tests {
         let temp = TempDir::new().expect("temp dir");
         let protected = HashSet::new();
 
+        let intro_path = Path::new("clips").join("intro.mp4");
+        let stream_path = Path::new("clips").join("stream.mkv");
+
         let merged_lossless = build_merged_output_path(
             temp.path(),
-            Path::new("C:\\clips\\intro.mp4"),
+            &intro_path,
             false,
             &protected,
         );
@@ -1031,7 +1034,7 @@ mod tests {
 
         let merged_reencode = build_merged_output_path(
             temp.path(),
-            Path::new("C:\\clips\\intro.mp4"),
+            &intro_path,
             true,
             &protected,
         );
@@ -1043,7 +1046,7 @@ mod tests {
         fs::write(&merged_lossless, b"existing").expect("create existing");
         let merged_second = build_merged_output_path(
             temp.path(),
-            Path::new("C:\\clips\\intro.mp4"),
+            &intro_path,
             false,
             &protected,
         );
@@ -1055,7 +1058,7 @@ mod tests {
         let reserved = HashSet::new();
         let cut = build_individual_cut_output_path(
             temp.path(),
-            Path::new("C:\\clips\\stream.mkv"),
+            &stream_path,
             3,
             false,
             &reserved,

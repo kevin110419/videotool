@@ -38,7 +38,6 @@ export function RuntimeStatusPanel() {
   const error = useRuntimeStore((s) => s.error);
   const loadRuntimeStatus = useRuntimeStore((s) => s.loadRuntimeStatus);
   const refreshHardware = useRuntimeStore((s) => s.refreshHardware);
-  const runHealthcheck = useRuntimeStore((s) => s.runHealthcheck);
   const applyFallbackEvent = useRuntimeStore((s) => s.applyFallbackEvent);
   const dismissFallback = useRuntimeStore((s) => s.dismissFallback);
 
@@ -80,23 +79,6 @@ export function RuntimeStatusPanel() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {/* shortcut: Phase 5 GPU→CPU 폴백 동작 수동 검증용 트리거. Phase 6~7 실제 AI 추론 연결 후 제거 */}
-          <button
-            type="button"
-            onClick={() =>
-              void runHealthcheck({
-                backend:
-                  status?.hardware.recommendedBackend === "cpu"
-                    ? "cuda"
-                    : status?.hardware.recommendedBackend,
-                simulateFailure: "vram_oom",
-              })
-            }
-            disabled={loading || !status}
-            className="min-h-7 rounded-md border border-amber-700/80 bg-amber-950/50 px-3 py-1.5 text-xs font-medium text-amber-100 hover:bg-amber-900/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            CPU 폴백 점검
-          </button>
           <button
             type="button"
             onClick={() => void refreshHardware()}

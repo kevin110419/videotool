@@ -5,7 +5,9 @@ pub mod jobs;
 pub mod media;
 pub mod paths;
 pub mod runtime;
+pub mod stt;
 pub mod subtitle;
+pub mod translate;
 
 use config::{load_or_init_config, ConfigLoadResult};
 use db::Database;
@@ -81,7 +83,6 @@ pub fn run() {
             commands::reload_config,
             commands::jobs::get_current_job,
             commands::jobs::cancel_current_job,
-            commands::jobs::start_mock_job,
             commands::media::check_ffmpeg_status,
             commands::media::ensure_ffmpeg_runtime,
             commands::media::load_media_files,
@@ -98,6 +99,8 @@ pub fn run() {
             commands::runtime::prepare_runtime_asset,
             commands::runtime::check_backend_health,
             commands::runtime::dismiss_fallback_notice,
+            commands::stt::start_stt_job,
+            commands::translate::start_translate_job,
         ])
         .run(tauri::generate_context!())
         .expect("error while running videotool application");

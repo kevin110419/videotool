@@ -122,25 +122,6 @@ describe("RuntimeStatusPanel", () => {
       if (command === "get_runtime_status") {
         return Promise.resolve({ ok: true, data: BASE_STATUS });
       }
-      if (command === "check_backend_health") {
-        return Promise.resolve({
-          ok: true,
-          data: {
-            requestedBackend: "cuda",
-            activeBackend: "cpu",
-            fellBackToCpu: true,
-            fallbackEvent: {
-              fromBackend: "cuda",
-              toBackend: "cpu",
-              failureKind: "vram_oom",
-              userMessage:
-                "CUDA (NVIDIA) 실행 중 VRAM이 부족하여(OOM) CPU 백엔드로 자동 전환했습니다.",
-              technicalDetail: "cudaErrorMemoryAllocation: out of memory",
-            },
-            statusMessage: "CPU (Fallback) 백엔드 헬스체크를 통과했습니다.",
-          },
-        });
-      }
       if (command === "dismiss_fallback_notice") {
         return Promise.resolve({ ok: true, data: true });
       }
@@ -150,12 +131,21 @@ describe("RuntimeStatusPanel", () => {
     render(<RuntimeStatusPanel />);
 
     await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: "CPU 폴백 점검" }),
-      ).toBeEnabled();
+      expect(fallbackListener).not.toBeNull();
     });
 
-    await user.click(screen.getByRole("button", { name: "CPU 폴백 점검" }));
+    act(() => {
+      fallbackListener?.({
+        payload: {
+          fromBackend: "cuda",
+          toBackend: "cpu",
+          failureKind: "vram_oom",
+          userMessage:
+            "CUDA (NVIDIA) 실행 중 VRAM이 부족하여(OOM) CPU 백엔드로 자동 전환했습니다.",
+          technicalDetail: "cudaErrorMemoryAllocation: out of memory",
+        },
+      });
+    });
 
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(

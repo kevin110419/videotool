@@ -196,6 +196,52 @@ pub async fn install_manifest_asset(
     .await
     .map_err(|err| RuntimeError::Archive(format!("압축 해제 스레드 실패: {err}")))??;
 
+    // 동반 런타임 아카이브(예: CUDA cudart/cublas DLL)가 있으면 SHA-256 검증 후 동일 스테이징 경로에 병합 추출한다.
+    let mut total_downloaded_bytes = downloaded_bytes;
+    for (idx, companion) in asset.companion_archives.iter().enumerate() {
+        ctx.check_cancelled()?;
+        let comp_part = temp_dir.join(format!("{}.companion-{idx}.part", asset.id));
+        ctx.register_temp_path(comp_part.clone());
+        ctx.report_progress(
+            93,
+            format!("'{}' 동반 런타임({})을 다운로드하는 중...", asset.id, idx + 1),
+        );
+        let (comp_bytes, comp_sha) = stream_download_and_hash(
+            client,
+            &companion.url,
+            companion.size_bytes,
+            &comp_part,
+            ctx,
+        )
+        .await?;
+
+        if !comp_sha.eq_ignore_ascii_case(&companion.sha256) {
+            let _ = fs::remove_file(&comp_part);
+            return Err(RuntimeError::ChecksumMismatch {
+                expected: companion.sha256.to_ascii_lowercase(),
+                actual: comp_sha,
+            });
+        }
+
+        let comp_part_extract = comp_part.clone();
+        let comp_staging = staging_dir.clone();
+        let comp_format = companion.archive_format;
+        let comp_raw_name = format!("{}.companion-{idx}.bin", asset.id);
+        tokio::task::spawn_blocking(move || {
+            stage_downloaded_payload(
+                &comp_part_extract,
+                &comp_staging,
+                comp_format,
+                &comp_raw_name,
+            )
+        })
+        .await
+        .map_err(|err| RuntimeError::Archive(format!("동반 아카이브 압축 해제 실패: {err}")))??;
+
+        let _ = fs::remove_file(&comp_part);
+        total_downloaded_bytes = total_downloaded_bytes.saturating_add(comp_bytes);
+    }
+
     ctx.check_cancelled()?;
 
     if let Some(entry_rel) = asset.entrypoint.as_deref() {
@@ -225,7 +271,7 @@ pub async fn install_manifest_asset(
         backend: asset.backend,
         version: asset.version.clone(),
         sha256: actual_sha256,
-        size_bytes: downloaded_bytes,
+        size_bytes: total_downloaded_bytes,
         install_dir: final_dir.to_string_lossy().into_owned(),
         entrypoint_path,
         installed_at: String::new(),
@@ -428,9 +474,19 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<(), RuntimeErr
 
         let entry_type = entry.header().entry_type();
         if entry_type.is_symlink() || entry_type.is_hard_link() {
-            return Err(RuntimeError::UnsafeArchivePath(
-                entry_path.to_string_lossy().into_owned(),
-            ));
+            // 리눅스 공유 라이브러리(.so -> .so.1.31.1)의 안전한 동일 디렉터리 상대 심볼릭 링크만 건너뛰고,
+            // 상위 디렉터리 탈출(..)이나 절대 경로 링크는 보안 오류로 차단한다.
+            let link_target = entry
+                .link_name()
+                .map_err(|err| RuntimeError::Archive(format!("tar.gz 링크 대상 읽기 실패: {err}")))?;
+            match link_target.as_deref() {
+                Some(target) if validate_relative_path(target).is_ok() => continue,
+                _ => {
+                    return Err(RuntimeError::UnsafeArchivePath(
+                        entry_path.to_string_lossy().into_owned(),
+                    ));
+                }
+            }
         }
 
         let out_path = dest_dir.join(&entry_path);
@@ -656,6 +712,7 @@ mod tests {
                 archive_format: ArchiveFormat::Zip,
                 recommended_vram_mb: None,
                 entrypoint: Some("whisper-cli.bin".to_string()),
+                companion_archives: Vec::new(),
             }],
         };
         let manifest_path = temp.path().join("manifest.json");
@@ -768,6 +825,7 @@ mod tests {
                 archive_format: ArchiveFormat::Zip,
                 recommended_vram_mb: None,
                 entrypoint: Some("whisper-cli.bin".to_string()),
+                companion_archives: Vec::new(),
             }],
         };
         let manifest_path = temp.path().join("bad-manifest.json");
@@ -862,6 +920,7 @@ mod tests {
                 archive_format: ArchiveFormat::Raw,
                 recommended_vram_mb: None,
                 entrypoint: Some("model.bin".to_string()),
+                companion_archives: Vec::new(),
             }],
         };
         let manifest_path = temp.path().join("slow-manifest.json");
@@ -907,6 +966,99 @@ mod tests {
         assert!(
             !paths.models_dir.join("whisper").join("model-slow-cancel").exists(),
             "취소된 다운로드가 최종 모델 경로에 배치되면 안 됩니다"
+        );
+    }
+
+    #[tokio::test]
+    async fn downloads_and_merges_companion_archives_into_same_install_dir() {
+        let temp = TempDir::new().expect("temp dir");
+        let paths = AppPaths::from_root(temp.path().join("videotool"));
+        paths.ensure_dirs().expect("ensure dirs");
+        let db = Arc::new(Database::initialize(&paths.db_file).expect("init db"));
+        let runner = JobRunner::new(paths.cache_dir.clone());
+
+        let main_zip = build_zip_bytes("llama-server.exe", b"server-bin");
+        let comp_zip = build_zip_bytes("cudart64_12.dll", b"cuda-runtime-dll");
+        let main_sha = sha256_hex(&main_zip);
+        let comp_sha = sha256_hex(&comp_zip);
+
+        let (base_url, server_handle) = spawn_mock_http_server(vec![
+            ("/llama.zip".to_string(), main_zip.clone(), None),
+            ("/cudart.zip".to_string(), comp_zip.clone(), None),
+        ])
+        .await;
+
+        let catalog = ManifestCatalog {
+            schema_version: MANIFEST_SCHEMA_VERSION,
+            catalog_version: "test-comp".to_string(),
+            min_app_version: None,
+            assets: vec![ManifestAsset {
+                id: "llama-cuda-comp-test".to_string(),
+                kind: AssetKind::Runtime,
+                component: RuntimeComponent::Llama,
+                version: "b13563".to_string(),
+                os: Some(TargetOs::current()),
+                arch: Some(TargetArch::current()),
+                backend: Some(BackendKind::Cuda),
+                url: format!("{base_url}/llama.zip"),
+                sha256: main_sha,
+                size_bytes: main_zip.len() as u64,
+                archive_format: ArchiveFormat::Zip,
+                recommended_vram_mb: Some(7168),
+                entrypoint: Some("llama-server.exe".to_string()),
+                companion_archives: vec![crate::runtime::manifest::CompanionArchive {
+                    url: format!("{base_url}/cudart.zip"),
+                    sha256: comp_sha,
+                    size_bytes: comp_zip.len() as u64,
+                    archive_format: ArchiveFormat::Zip,
+                }],
+            }],
+        };
+        let manifest_path = temp.path().join("comp-manifest.json");
+        fs::write(&manifest_path, serde_json::to_string(&catalog).expect("json"))
+            .expect("write manifest");
+
+        let outcome_slot: Arc<Mutex<Option<EnsureAssetOutcome>>> = Arc::new(Mutex::new(None));
+        let paths_c = paths.clone();
+        let db_c = db.clone();
+        let slot_c = outcome_slot.clone();
+        let source = ManifestSource::LocalFile(manifest_path);
+
+        let job = runner
+            .start_job("동반 아카이브 테스트", JobKind::General, RecordingSink::new(), move |ctx| {
+                Box::pin(async move {
+                    let out = ensure_asset_installed(
+                        &paths_c,
+                        &db_c,
+                        &source,
+                        RuntimeComponent::Llama,
+                        Some(BackendKind::Cuda),
+                        &ctx,
+                    )
+                    .await
+                    .map_err(|e| JobError::Execution(e.to_string()))?;
+                    *slot_c.lock().expect("slot") = Some(out);
+                    Ok(())
+                })
+            })
+            .expect("start companion job");
+
+        let snap = job.join_handle.await.expect("join");
+        server_handle.abort();
+        assert_eq!(snap.status, JobStatus::Completed);
+
+        let installed = outcome_slot
+            .lock()
+            .expect("slot")
+            .clone()
+            .expect("installed")
+            .asset;
+        let install_dir = PathBuf::from(&installed.install_dir);
+        assert!(install_dir.join("llama-server.exe").is_file());
+        assert!(install_dir.join("cudart64_12.dll").is_file());
+        assert_eq!(
+            installed.size_bytes,
+            (main_zip.len() + comp_zip.len()) as u64
         );
     }
 }

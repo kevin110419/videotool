@@ -1,12 +1,8 @@
 import { create } from "zustand";
 import { immer } from "zustand/middleware/immer";
 import { isTauriRuntime } from "../services/ipc";
-import {
-  cancelCurrentJob,
-  getCurrentJob,
-  startMockJob,
-} from "../services/jobs";
-import type { JobKind, JobSnapshot } from "../types/jobs";
+import { cancelCurrentJob, getCurrentJob } from "../services/jobs";
+import type { JobSnapshot } from "../types/jobs";
 
 export interface JobStoreState {
   job: JobSnapshot | null;
@@ -14,16 +10,12 @@ export interface JobStoreState {
   error: string | null;
   applySnapshot: (snapshot: JobSnapshot) => void;
   syncCurrentJob: () => Promise<void>;
-  runMockJob: (options?: {
-    withSubprocess?: boolean;
-    kind?: JobKind;
-  }) => Promise<void>;
   cancelJob: () => Promise<void>;
   clearError: () => void;
 }
 
 export const useJobStore = create<JobStoreState>()(
-  immer((set, get) => ({
+  immer((set) => ({
     job: null,
     cancelling: false,
     error: null,
@@ -54,32 +46,6 @@ export const useJobStore = create<JobStoreState>()(
             err instanceof Error
               ? err.message
               : "작업 상태를 불러오지 못했습니다.";
-        });
-      }
-    },
-
-    runMockJob: async (options) => {
-      if (!isTauriRuntime()) {
-        return;
-      }
-
-      set((state) => {
-        state.error = null;
-        state.cancelling = false;
-      });
-
-      try {
-        const initial = await startMockJob(
-          (snapshot) => get().applySnapshot(snapshot),
-          options,
-        );
-        get().applySnapshot(initial);
-      } catch (err) {
-        set((state) => {
-          state.error =
-            err instanceof Error
-              ? err.message
-              : "작업을 시작하지 못했습니다.";
         });
       }
     },

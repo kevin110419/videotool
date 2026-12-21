@@ -220,11 +220,11 @@ flowchart LR
 #### `[필수]`
 1. **Whisper 기반 음성 인식 및 언어 자동 인식 (`F-05-1`)**
    - `whisper.cpp` 엔진으로 동영상 오디오 트랙에서 타임스탬프가 포함된 자막 스크립트를 생성한다.
-   - 최초 릴리즈에서는 사전 설정된 기본 Whisper 모델(추후 확정)을 고정 사용한다.
+   - 최초 릴리즈에서는 사전 설정된 기본 Whisper 모델(`large-v3-turbo`, `q8_0` 양자화, `ggml-large-v3-turbo-q8_0.bin`)을 고정 사용한다.
    - 언어 자동 인식(`Auto Detect`)으로 원본 언어를 판별하여 인식하며, 감지된 언어를 결과 화면에 표시한다.
 2. **내장 Config 파일 기반 VAD 및 파라미터 제어 (`F-05-2`)**
-   - Whisper 추론 전 VAD(Voice Activity Detection)를 적용해 무음·배경음악 구간의 환각(Hallucination)을 억제하고 타임스탬프 정확도를 확보한다.
-   - 최초 릴리즈에서는 VAD 임계값·최소 무음 길이·Whisper 추론 파라미터를 앱 내장 설정 파일(`config`, 예: JSON/TOML)로 노출하며, 수정이 필요한 사용자는 메모장 등 텍스트 편집기로 해당 파일을 직접 수정하도록 안내한다.
+   - Whisper 추론 전 Silero VAD(Voice Activity Detection)를 적용해 무음·배경음악 구간의 환각(Hallucination)을 억제하고 타임스탬프 정확도를 확보한다.
+   - 최초 릴리즈에서는 내장 설정 파일(`config.toml`)에 `[vad]`(`threshold=0.5`, `min_speech_ms=250`, `min_silence_ms=500`, `speech_pad_ms=200`, `max_speech_s=30.0`) 및 `[whisper]`(`threads=0`, `beam_size=5`, `best_of=5`, `temperature=0.0`, `no_speech_threshold=0.6`, `entropy_threshold=2.4`) 파라미터를 노출하며, 수정이 필요한 사용자는 메모장 등 텍스트 편집기로 해당 파일을 직접 수정하도록 안내한다.
 
 #### `[추가]`
 3. **STT 실행 옵션 선택 (`F-05-3`)**
@@ -265,7 +265,7 @@ flowchart LR
 #### `[필수]`
 1. **독립 로컬 LLM 번역 파이프라인 (`F-07-1`)**
    - 외부 자막 파일 불러오기 또는 생성된 STT 자막을 입력으로 받아 `llama.cpp` 엔진을 앱 내부에서 직접 실행해 번역한다.
-   - 최초 릴리즈에서는 사전 설정된 기본 GGUF 번역 모델, 기본 대상 언어, 기본 번역 프롬프트 및 청킹 설정(추후 확정)을 고정 사용한다.
+   - 최초 릴리즈에서는 사전 설정된 기본 GGUF 번역 모델(`Qwen3.5-9B`, `Q4_K_M` 양자화, `Qwen3.5-9B-Q4_K_M.gguf`), 기본 대상 언어(`한국어(ko)`), 기본 번역 프롬프트 및 청킹 설정(`chunk_size=20`, `context_before=3`, `context_after=2`, `temperature=0.2`, `n_ctx=8192`, `enable_thinking=false`)을 코드 내 고정 프리셋으로 사용한다.
    - 이전·이후 세그먼트 문맥을 참조하는 Sliding Window 청킹을 적용하고, 구조화 출력으로 세그먼트 ID와 타임스탬프 매핑 정합성을 보장하며 실패 청크만 자동 재시도한다.
 
 #### `[추가]`

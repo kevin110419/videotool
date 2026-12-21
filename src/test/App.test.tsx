@@ -86,8 +86,21 @@ describe("WorkspaceShell and IPC integration", () => {
             config: {
               schemaVersion: 1,
               general: { defaultWorkspace: "stt" },
-              vad: { threshold: 0.5, minSilenceMs: 500 },
-              whisper: { threads: 0, beamSize: 5 },
+              vad: {
+                threshold: 0.5,
+                minSpeechMs: 250,
+                minSilenceMs: 500,
+                speechPadMs: 200,
+                maxSpeechS: 30.0,
+              },
+              whisper: {
+                threads: 0,
+                beamSize: 5,
+                bestOf: 5,
+                temperature: 0.0,
+                noSpeechThreshold: 0.6,
+                entropyThreshold: 2.4,
+              },
             },
             configRecovered: true,
             configRecoveryNotes: [
