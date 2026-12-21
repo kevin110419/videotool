@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildMediaStreamUrl } from "../services/media";
 import { useJobStore } from "../stores/jobStore";
 import { useMediaStore } from "../stores/mediaStore";
+import { findActiveSubtitles, useSubtitleStore } from "../stores/subtitleStore";
 import { useTimelineStore } from "../stores/timelineStore";
 import type { MediaMetadata } from "../types/media";
 import {
@@ -39,6 +40,23 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
   const markMediaId = useTimelineStore((s) => s.markMediaId);
   const markInSec = useTimelineStore((s) => s.markInSec);
   const markOutSec = useTimelineStore((s) => s.markOutSec);
+  const subtitleSegments = useSubtitleStore((s) => s.segments);
+  const selectedSubtitleId = useSubtitleStore((s) => s.selectedSegmentId);
+  const selectSubtitle = useSubtitleStore((s) => s.selectSegment);
+
+  const activeSubtitles = useMemo(
+    () => findActiveSubtitles(subtitleSegments, currentTime),
+    [currentTime, subtitleSegments],
+  );
+
+  const subtitleMaxSec = useMemo(
+    () =>
+      subtitleSegments.reduce(
+        (max, seg) => Math.max(max, seg.endMs / 1000),
+        0,
+      ),
+    [subtitleSegments],
+  );
 
   const clipOverlays = useMemo(() => {
     if (!media) {
@@ -64,6 +82,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
 
   const effectiveFps = media ? resolveEffectiveFps(media.fps) : 30;
   const durationSec = media?.durationSec ?? 0;
+  const timelineDurationSec = durationSec > 0 ? durationSec : subtitleMaxSec;
   const totalFrames = Math.max(0, Math.floor(durationSec * effectiveFps));
   const currentFrame = Math.min(
     totalFrames,
@@ -138,7 +157,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
 
   const seekTo = useCallback(
     (targetSec: number) => {
-      const clamped = Math.max(0, Math.min(durationSec, targetSec));
+      const clamped = Math.max(0, Math.min(timelineDurationSec, targetSec));
       setCurrentTime(clamped);
       const video = videoRef.current;
       if (video && streamUrl) {
@@ -149,7 +168,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         }
       }
     },
-    [durationSec, setCurrentTime, streamUrl],
+    [setCurrentTime, streamUrl, timelineDurationSec],
   );
 
   const togglePlayback = useCallback(async () => {
@@ -321,6 +340,22 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
             )}
           </div>
         )}
+
+        {activeSubtitles.length > 0 && (
+          <div
+            data-testid="subtitle-overlay"
+            className="pointer-events-none absolute inset-x-4 bottom-4 flex flex-col items-center gap-1"
+          >
+            {activeSubtitles.map((seg) => (
+              <p
+                key={seg.id}
+                className="max-w-[92%] whitespace-pre-line rounded bg-black/80 px-3 py-1.5 text-center text-sm font-medium leading-snug text-white shadow-md sm:text-base"
+              >
+                {seg.text}
+              </p>
+            ))}
+          </div>
+        )}
       </div>
 
       {decodeError && (
@@ -397,7 +432,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
       </div>
 
       <TimelineCanvas
-        durationSec={durationSec}
+        durationSec={timelineDurationSec}
         currentTime={currentTime}
         fps={effectiveFps}
         fileName={media?.fileName}
@@ -405,7 +440,10 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         markInSec={activeMarkIn}
         markOutSec={activeMarkOut}
         clipOverlays={clipOverlays}
-        disabled={!media}
+        subtitleSegments={subtitleSegments}
+        selectedSubtitleId={selectedSubtitleId}
+        onSelectSubtitle={selectSubtitle}
+        disabled={timelineDurationSec <= 0}
         onSeek={seekTo}
       />
     </div>

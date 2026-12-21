@@ -145,6 +145,38 @@ export function splitFileNameExtension(fileName: string): {
   };
 }
 
+/** `HH:MM:SS,mmm` 표준 SRT 타임코드 포맷 */
+export function formatSrtTimecode(ms: number): string {
+  const safeMs = Number.isFinite(ms) && ms > 0 ? Math.round(ms) : 0;
+  const millis = safeMs % 1000;
+  const totalWholeSec = Math.floor(safeMs / 1000);
+  const secs = totalWholeSec % 60;
+  const mins = Math.floor(totalWholeSec / 60) % 60;
+  const hours = Math.floor(totalWholeSec / 3600);
+
+  return `${pad2(hours)}:${pad2(mins)}:${pad2(secs)},${String(millis).padStart(3, "0")}`;
+}
+
+/** `HH:MM:SS,mmm`(또는 `.`) SRT 타임코드 문자열을 밀리초로 파싱한다. 유효하지 않으면 null 반환. */
+export function parseSrtTimecode(raw: string): number | null {
+  const match = raw.trim().match(/^(\d{2,}):(\d{2}):(\d{2})[,.](\d{3})$/);
+  if (!match) {
+    return null;
+  }
+
+  const hours = Number.parseInt(match[1], 10);
+  const mins = Number.parseInt(match[2], 10);
+  const secs = Number.parseInt(match[3], 10);
+  const millis = Number.parseInt(match[4], 10);
+
+  if (mins >= 60 || secs >= 60 || millis >= 1000) {
+    return null;
+  }
+
+  const totalMs = ((hours * 60 + mins) * 60 + secs) * 1000 + millis;
+  return Number.isSafeInteger(totalMs) ? totalMs : null;
+}
+
 function pad2(value: number): string {
   return String(value).padStart(2, "0");
 }

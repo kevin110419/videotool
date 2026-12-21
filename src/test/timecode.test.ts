@@ -4,7 +4,9 @@ import {
   computeRulerInterval,
   formatDurationMs,
   formatFileSize,
+  formatSrtTimecode,
   formatTimecode,
+  parseSrtTimecode,
   splitFileNameExtension,
 } from "../utils/timecode";
 
@@ -52,5 +54,24 @@ describe("timecode utilities", () => {
       stem: "README",
       ext: "",
     });
+  });
+
+  it("formats and parses SRT timecodes including boundary values", () => {
+    expect(formatSrtTimecode(0)).toBe("00:00:00,000");
+    expect(formatSrtTimecode(3_723_456)).toBe("01:02:03,456");
+    expect(formatSrtTimecode((120 * 3600 + 5 * 60 + 9) * 1000 + 42)).toBe(
+      "120:05:09,042",
+    );
+
+    expect(parseSrtTimecode("00:00:00,000")).toBe(0);
+    expect(parseSrtTimecode("01:02:03,456")).toBe(3_723_456);
+    expect(parseSrtTimecode("01:02:03.456")).toBe(3_723_456);
+    expect(parseSrtTimecode("99:59:59,999")).toBe(
+      (99 * 3600 + 59 * 60 + 59) * 1000 + 999,
+    );
+    expect(parseSrtTimecode("00:60:00,000")).toBeNull();
+    expect(parseSrtTimecode("00:00:60,000")).toBeNull();
+    expect(parseSrtTimecode("00:00:01,99")).toBeNull();
+    expect(parseSrtTimecode("invalid")).toBeNull();
   });
 });

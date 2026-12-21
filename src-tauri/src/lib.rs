@@ -4,6 +4,7 @@ pub mod db;
 pub mod jobs;
 pub mod media;
 pub mod paths;
+pub mod subtitle;
 
 use config::{load_or_init_config, ConfigLoadResult};
 use db::Database;
@@ -85,6 +86,8 @@ pub fn run() {
             commands::media::prepare_media_proxy,
             commands::media::check_export_compatibility,
             commands::media::start_export_job,
+            commands::subtitle::import_subtitle_file,
+            commands::subtitle::export_subtitle_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running videotool application");

@@ -1,5 +1,6 @@
 pub mod jobs;
 pub mod media;
+pub mod subtitle;
 
 use crate::config::{load_or_init_config, AppConfig};
 use crate::AppState;

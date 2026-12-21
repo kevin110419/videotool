@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditWorkspace } from "../components/EditWorkspace";
 import { useJobStore } from "../stores/jobStore";
 import { useMediaStore } from "../stores/mediaStore";
+import { useSubtitleStore } from "../stores/subtitleStore";
 import type { FfmpegStatus, MediaMetadata } from "../types/media";
 
 const invokeMock = vi.fn();
@@ -66,6 +67,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: (...args: unknown[]) => openDialogMock(...args),
+  save: vi.fn(),
 }));
 
 const SAMPLE_MP4: MediaMetadata = {
@@ -126,6 +128,7 @@ describe("EditWorkspace", () => {
     dragDropListener = null;
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     useJobStore.setState({ job: null, cancelling: false, error: null });
+    useSubtitleStore.getState().reset();
     useMediaStore.setState({
       items: [],
       activeMediaId: null,

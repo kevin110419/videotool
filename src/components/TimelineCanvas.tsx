@@ -6,6 +6,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from "react";
+import type { SubtitleSegment } from "../types/subtitle";
 import {
   computeFrameStepTime,
   computeRulerInterval,
@@ -29,12 +30,19 @@ export interface TimelineCanvasProps {
   markInSec?: number | null;
   markOutSec?: number | null;
   clipOverlays?: TimelineCanvasClipOverlay[];
+  subtitleSegments?: SubtitleSegment[];
+  selectedSubtitleId?: string | null;
+  onSelectSubtitle?: (segmentId: string) => void;
   disabled?: boolean;
   onSeek: (timeSec: number) => void;
 }
 
-const TIMELINE_HEIGHT = 96;
+const TIMELINE_HEIGHT = 124;
 const RULER_HEIGHT = 30;
+const VIDEO_TRACK_TOP = 38;
+const VIDEO_TRACK_HEIGHT = 38;
+const SUBTITLE_TRACK_TOP = 82;
+const SUBTITLE_TRACK_HEIGHT = 32;
 const HORIZONTAL_PADDING = 12;
 
 export function TimelineCanvas({
@@ -46,6 +54,9 @@ export function TimelineCanvas({
   markInSec = null,
   markOutSec = null,
   clipOverlays = [],
+  subtitleSegments = [],
+  selectedSubtitleId = null,
+  onSelectSubtitle,
   disabled = false,
   onSeek,
 }: TimelineCanvasProps) {
@@ -130,11 +141,60 @@ export function TimelineCanvas({
     [durationSec],
   );
 
+  const hitTestSubtitle = useCallback(
+    (clientX: number, clientY: number): SubtitleSegment | null => {
+      const canvas = canvasRef.current;
+      if (!canvas || durationSec <= 0 || subtitleSegments.length === 0) {
+        return null;
+      }
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return null;
+      }
+      const scaleY = TIMELINE_HEIGHT / rect.height;
+      const localY = (clientY - rect.top) * scaleY;
+      if (
+        localY < SUBTITLE_TRACK_TOP ||
+        localY > SUBTITLE_TRACK_TOP + SUBTITLE_TRACK_HEIGHT
+      ) {
+        return null;
+      }
+
+      const localX = clientX - rect.left;
+      const trackLeft = HORIZONTAL_PADDING;
+      const trackWidth = Math.max(1, rect.width - HORIZONTAL_PADDING * 2);
+
+      for (let i = subtitleSegments.length - 1; i >= 0; i -= 1) {
+        const seg = subtitleSegments[i];
+        const sStart = Math.max(0, Math.min(durationSec, seg.startMs / 1000));
+        const sEnd = Math.max(sStart, Math.min(durationSec, seg.endMs / 1000));
+        const x1 = trackLeft + (sStart / durationSec) * trackWidth;
+        const x2 = Math.max(
+          x1 + 6,
+          trackLeft + (sEnd / durationSec) * trackWidth,
+        );
+        if (localX >= x1 && localX <= x2) {
+          return seg;
+        }
+      }
+      return null;
+    },
+    [durationSec, subtitleSegments],
+  );
+
   const handlePointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
     if (disabled || durationSec <= 0) {
       return;
     }
     e.currentTarget.focus();
+
+    const hitSub = hitTestSubtitle(e.clientX, e.clientY);
+    if (hitSub) {
+      onSelectSubtitle?.(hitSub.id);
+      scheduleSeek(hitSub.startMs / 1000, true);
+      return;
+    }
+
     if (typeof e.currentTarget.setPointerCapture === "function") {
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -243,7 +303,7 @@ export function TimelineCanvas({
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(
-        "동영상을 불러오면 타임라인 눈금과 재생 헤드가 표시됩니다.",
+        "동영상 또는 SRT 자막을 불러오면 타임라인 눈금과 트랙이 표시됩니다.",
         width / 2,
         RULER_HEIGHT + (height - RULER_HEIGHT) / 2,
       );
@@ -288,8 +348,8 @@ export function TimelineCanvas({
     }
 
     // 비디오 클립 트랙 바
-    const trackTop = RULER_HEIGHT + 12;
-    const trackHeight = height - trackTop - 12;
+    const trackTop = VIDEO_TRACK_TOP;
+    const trackHeight = VIDEO_TRACK_HEIGHT;
     ctx.fillStyle = "#1e293b";
     ctx.fillRect(trackLeft, trackTop, trackWidth, trackHeight);
     ctx.strokeStyle = "#334155";
@@ -380,6 +440,84 @@ export function TimelineCanvas({
       }
     }
 
+    // 자막 트랙 레인
+    ctx.fillStyle = "#14121f";
+    ctx.fillRect(trackLeft, SUBTITLE_TRACK_TOP, trackWidth, SUBTITLE_TRACK_HEIGHT);
+    ctx.strokeStyle = "#27272a";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(
+      trackLeft + 0.5,
+      SUBTITLE_TRACK_TOP + 0.5,
+      trackWidth - 1,
+      SUBTITLE_TRACK_HEIGHT - 1,
+    );
+
+    if (subtitleSegments.length === 0) {
+      ctx.fillStyle = "#52525b";
+      ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(
+        "자막 트랙 (SRT 불러오기 시 표시)",
+        trackLeft + 8,
+        SUBTITLE_TRACK_TOP + SUBTITLE_TRACK_HEIGHT / 2,
+      );
+    } else {
+      const currentMs = Math.round(currentTime * 1000);
+      for (const seg of subtitleSegments) {
+        const sStart = Math.max(0, Math.min(durationSec, seg.startMs / 1000));
+        const sEnd = Math.max(sStart, Math.min(durationSec, seg.endMs / 1000));
+        const sx1 = trackLeft + (sStart / durationSec) * trackWidth;
+        const sx2 = trackLeft + (sEnd / durationSec) * trackWidth;
+        const sw = Math.max(3, sx2 - sx1);
+        const isSelected = seg.id === selectedSubtitleId;
+        const isActive = seg.startMs <= currentMs && currentMs < seg.endMs;
+
+        ctx.fillStyle = isSelected
+          ? "rgba(168, 85, 247, 0.48)"
+          : isActive
+            ? "rgba(139, 92, 246, 0.34)"
+            : "rgba(139, 92, 246, 0.18)";
+        ctx.fillRect(sx1, SUBTITLE_TRACK_TOP + 2, sw, SUBTITLE_TRACK_HEIGHT - 4);
+
+        ctx.strokeStyle = isSelected
+          ? "#d8b4fe"
+          : isActive
+            ? "#a78bfa"
+            : "#6d28d9";
+        ctx.lineWidth = isSelected ? 1.5 : 1;
+        ctx.strokeRect(
+          sx1 + 0.5,
+          SUBTITLE_TRACK_TOP + 2.5,
+          Math.max(1, sw - 1),
+          SUBTITLE_TRACK_HEIGHT - 5,
+        );
+
+        if (sw >= 28) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(
+            sx1 + 4,
+            SUBTITLE_TRACK_TOP + 2,
+            Math.max(0, sw - 8),
+            SUBTITLE_TRACK_HEIGHT - 4,
+          );
+          ctx.clip();
+          ctx.fillStyle = isSelected ? "#faf5ff" : "#ddd6fe";
+          ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          const singleLine = seg.text.replace(/\r?\n/g, " / ");
+          ctx.fillText(
+            singleLine,
+            sx1 + 5,
+            SUBTITLE_TRACK_TOP + SUBTITLE_TRACK_HEIGHT / 2,
+          );
+          ctx.restore();
+        }
+      }
+    }
+
     // 재생 헤드 라인 + 상단 핸들
     const headX = Math.round(playheadX) + 0.5;
     ctx.strokeStyle = "#60a5fa";
@@ -423,6 +561,8 @@ export function TimelineCanvas({
     keyframeTimestampsSec,
     markInSec,
     markOutSec,
+    selectedSubtitleId,
+    subtitleSegments,
   ]);
 
   const timecodeText = formatTimecode(currentTime, fps);

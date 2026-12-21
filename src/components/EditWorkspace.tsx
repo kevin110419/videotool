@@ -5,8 +5,10 @@ import {
   subscribeMediaUpdated,
   subscribeWindowFileDrop,
 } from "../services/media";
+import { isSubtitleFilePath } from "../services/subtitle";
 import { useJobStore } from "../stores/jobStore";
 import { useMediaStore } from "../stores/mediaStore";
+import { useSubtitleStore } from "../stores/subtitleStore";
 import { useTimelineStore } from "../stores/timelineStore";
 import type { MediaMetadata } from "../types/media";
 import {
@@ -16,6 +18,7 @@ import {
 } from "../utils/timecode";
 import { CutTimelinePanel } from "./CutTimelinePanel";
 import { ExportConfirmDialog } from "./ExportConfirmDialog";
+import { SubtitlePanel } from "./SubtitlePanel";
 import { VideoPlayer } from "./VideoPlayer";
 
 function formatAudioSummary(media: MediaMetadata): string {
@@ -147,8 +150,16 @@ export function EditWorkspace() {
         }
       },
       onDrop: (paths) => {
-        if (active) {
-          void loadPaths(paths);
+        if (!active) {
+          return;
+        }
+        const subtitlePaths = paths.filter(isSubtitleFilePath);
+        const mediaPaths = paths.filter((p) => !isSubtitleFilePath(p));
+        if (subtitlePaths.length > 0) {
+          void useSubtitleStore.getState().importFromPath(subtitlePaths[0]);
+        }
+        if (mediaPaths.length > 0) {
+          void loadPaths(mediaPaths);
         }
       },
     }).then((fn) => {
@@ -282,6 +293,7 @@ export function EditWorkspace() {
         <div className="flex min-w-0 flex-col gap-4">
           <VideoPlayer media={activeMedia} />
           <CutTimelinePanel activeMedia={activeMedia} />
+          <SubtitlePanel activeMediaFileName={activeMedia?.fileName ?? null} />
         </div>
 
         <div className="flex min-w-0 flex-col gap-4">
