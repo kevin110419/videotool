@@ -1,0 +1,114 @@
+# videotool
+
+Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 및 AI 자막·번역 애플리케이션입니다.
+
+- **아키텍처**: Tauri v2 (Rust / Tokio) + React 19 + TypeScript + HTML5 Canvas 2D
+- **독립 기능 구조**: 동영상 편집, Whisper STT 자막 생성, 로컬 LLM 자막 번역을 독립 진입점으로 분리
+- **완전 로컬·비파괴 처리**: 원본 동영상·외부 자막 파일 읽기 전용 취급, 런타임·모델 온디맨드 다운로드 이후 오프라인 실행 지원
+
+---
+
+## 주요 기능
+
+### 1. 동영상 편집 및 자막 미리보기
+
+![동영상 편집 작업 영역](docs/screenshots/edit-workspace.png)
+
+- **미디어 불러오기 및 메타데이터 분석**
+  - 파일 선택 대화상자·드래그 앤 드롭 기반 단일/복수 동영상 파일 로드 (MP4, MKV, MOV, WebM, TS 등 FFmpeg 지원 포맷)
+  - FFprobe 기반 해상도, FPS, 코덱, 재생 시간, 오디오 스트림, 키프레임 정보 분석
+  - 커스텀 HTTP `Range` 스트리밍 프로토콜 기반 대용량 영상 무복사 탐색 및 WebView 미지원 코덱 대상 FFmpeg 프록시 변환 지원
+- **재생 및 타임라인 제어**
+  - 재생·일시정지, 이전/다음 프레임 이동(단축키 `Space`, `,`, `.`), Canvas 2D 타임라인 스크러빙 및 타임코드 동기화
+  - 영상 미리보기 위 실시간 자막 오버레이 표시 및 자막 트랙 블록·리스트 뷰 양방향 동기화
+- **단일 트랙 컷 편집 및 내보내기**
+  - In/Out 구간 지정, 클립 분할(Split), 삭제(Delete), 순서 재배열, 다중 파일 단일 트랙 배치
+  - 무손실 고속 모드(`-c copy` + `concat` demuxer) 기반 단일 파일 병합 및 개별 컷 일괄 저장
+  - 병합 전 스트림 호환성(코덱·해상도·FPS·픽셀 포맷·오디오) 사전 검증 및 불일치 시 정밀 재인코딩(`MKV` / `libx264` CRF 21 / `libopus` 96k) 전환 확인 대화상자 제공
+- **자막 편집 및 SRT 입출력**
+  - 외부 SRT(`.srt`) 파일 불러오기, 세그먼트 텍스트·시작/종료 타임코드 직접 수정
+  - UTF-8(BOM 없음) 규격 SRT 파일 내보내기
+
+---
+
+### 2. Whisper STT 자동 자막 생성
+
+![STT 자동 자막 생성 작업 영역](docs/screenshots/stt-workspace.png)
+
+- **음성 인식 및 언어 자동 감지**
+  - FFmpeg 16kHz mono PCM/WAV 오디오 추출 및 `whisper.cpp` 사이드카 실행
+  - 기본 모델 `large-v3-turbo` (`q8_0` 양자화, `ggml-large-v3-turbo-q8_0.bin`) 고정 사용
+  - 원본 언어 자동 인식(`Auto Detect`) 및 감지 언어 결과 표시
+- **Silero VAD 전처리 및 내장 설정 제어**
+  - ONNX Runtime(CPU) 기반 Silero VAD 전처리로 무음 구간 환각 억제 및 발화 타임스탬프 매핑
+  - OS 표준 앱 데이터 경로의 `config.toml`에서 `[vad]`·`[whisper]` 파라미터 직접 수정 및 오류 값 자동 기본값 복구 지원
+- **편집기 즉시 연동**
+  - 생성된 자막 세그먼트를 타임라인·미리보기 오버레이·자막 편집기에 자동 삽입하여 즉시 수정 및 SRT 내보내기 가능
+
+---
+
+### 3. 로컬 LLM 기반 독립 자막 번역
+
+![로컬 LLM 자막 번역 작업 영역](docs/screenshots/translate-workspace.png)
+
+- **독립 번역 파이프라인**
+  - 편집·STT 단계 없이 외부 SRT 파일 단독 입력 또는 STT 생성 자막 입력으로 번역 실행
+  - `llama.cpp`(`llama-server`)를 `127.0.0.1` 동적 포트 및 일회성 세션 토큰으로 격리 기동하고 작업 종료·취소 즉시 프로세스 종료 및 VRAM 회수
+- **문맥 유지 청킹 및 타임스탬프 정합성 보장**
+  - 기본 모델 `Qwen3.5-9B` (`Q4_K_M` 양자화, `Qwen3.5-9B-Q4_K_M.gguf`), 기본 대상 언어 한국어(`ko`) 적용
+  - Sliding Window 청킹(`chunk_size=20`, `context_before=3`, `context_after=2`, `n_ctx=8192`, `temperature=0.2`, `enable_thinking=false`)
+  - JSON Schema 제약 디코딩, 세그먼트 ID·개수·타임스탬프 100% 보존 검증 및 실패 청크 자동 이분 분할 재시도
+
+---
+
+### 4. 하드웨어 자동 감지·온디맨드 런타임 및 작업 제어
+
+![하드웨어 가속 백엔드 및 온디맨드 자산 상태](docs/screenshots/runtime-status.png)
+
+- **경량 설치 패키지 및 온디맨드 다운로드**
+  - 초기 설치 패키지에 대용량 미디어·GPU 런타임 및 AI 모델 미포함
+  - 기능 최초 실행 시 OS·아키텍처·GPU·드라이버(CUDA / Vulkan / ROCm / CPU)를 자동 감지해 필요한 FFmpeg, `whisper.cpp`, `llama.cpp`, ONNX Runtime 및 기본 모델만 다운로드
+  - 모든 다운로드 자산 대상 SHA-256 무결성 검증(불일치 시 폐기) 및 SQLite 설치 인벤토리 관리
+- **GPU 실패 시 CPU 자동 폴백**
+  - GPU 백엔드 초기화 실패·드라이버 미호환·VRAM 부족(OOM) 감지 시 크래시 없이 CPU 백엔드로 자동 전환 및 원인 안내
+- **비동기 단일 작업 제어**
+  - Tokio 기반 백그라운드 작업 실행, 실시간 진행률(%)·처리 단계 표시
+  - AI 추론 작업 순차 실행 락 적용, 작업 취소 시 하위 사이드카 프로세스 트리 종료 및 임시 파일 정리 보장
+
+---
+
+## 설치 및 실행
+
+### 설치 패키지 (GitHub Releases)
+
+- **Windows (x64)**: `videotool_1.0.0_x64-setup.exe` (NSIS) 또는 `videotool_1.0.0_x64_en-US.msi` (MSI)
+- **Linux (x64)**: `videotool_1.0.0_amd64.deb` (`.deb`) 또는 `videotool_1.0.0_amd64.AppImage` (`AppImage`)
+
+### 로컬 데이터 경로
+
+- **Windows**: `%LOCALAPPDATA%\videotool\` (`db/`, `config/config.toml`, `runtimes/`, `models/`, `cache/`)
+- **Linux**: `~/.local/share/videotool/` (`db/`, `config/config.toml`, `runtimes/`, `models/`, `cache/`)
+
+### 개발 환경 실행 및 빌드
+
+```bash
+# 의존성 설치
+pnpm install
+
+# 개발 모드 실행
+pnpm tauri dev
+
+# 테스트 실행
+pnpm test
+cargo test --manifest-path src-tauri/Cargo.toml
+
+# 프로덕션 번들 빌드
+pnpm tauri build
+```
+
+---
+
+## 외부 바이너리 고지
+
+- 본 애플리케이션은 설치 패키지에 FFmpeg·FFprobe를 포함하지 않으며, 미디어 기능 최초 실행 시 `BtbN/FFmpeg-Builds` 외부 독립 실행 바이너리를 온디맨드로 내려받아 호출합니다.
+- 외부 바이너리(`FFmpeg`, `whisper.cpp`, `llama.cpp`, `ONNX Runtime`) 및 AI 모델(`Whisper`, `Silero VAD`, `Qwen3.5`)은 각 업스트림 프로젝트의 라이선스 조건을 따릅니다.

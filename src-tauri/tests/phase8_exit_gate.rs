@@ -1316,7 +1316,7 @@ async fn e2e_real_installed_silero_vad_and_whisper_offline_smoke() {
 }
 
 /// Phase 8 패키징 검증:
-/// `tauri.conf.json` 버전(`0.8.0`) 및 번들 설정에 대용량 GPU 런타임·AI 모델이 미포함됨을 검증하고,
+/// `tauri.conf.json` 버전(`1.0.0`) 및 번들 설정에 대용량 GPU 런타임·AI 모델이 미포함됨을 검증하고,
 /// 릴리즈 설치 패키지(`.exe`/`.msi`)가 생성된 경우 용량 상한(50 MiB 미만)을 검증한다.
 #[test]
 fn e2e_release_bundle_config_and_artifacts_exclude_heavy_runtimes() {
@@ -1325,7 +1325,7 @@ fn e2e_release_bundle_config_and_artifacts_exclude_heavy_runtimes() {
     let raw = fs::read_to_string(&conf_path).expect("read tauri.conf.json");
     let conf: serde_json::Value = serde_json::from_str(&raw).expect("parse tauri.conf.json");
 
-    assert_eq!(conf["version"].as_str(), Some("0.8.0"));
+    assert_eq!(conf["version"].as_str(), Some("1.0.0"));
     assert_eq!(conf["bundle"]["active"].as_bool(), Some(true));
 
     // resources / externalBin에 대용량 런타임·모델이 번들링되지 않아야 한다.

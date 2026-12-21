@@ -114,7 +114,7 @@ export function WorkspaceShell() {
             videotool
           </h1>
           <span className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-xs font-mono text-zinc-300">
-            {bootstrap?.appVersion ?? "v0.8.0"}
+            {bootstrap?.appVersion ?? "v1.0.0"}
           </span>
         </div>
 

@@ -96,14 +96,14 @@ describe("Phase 8 release UI and independent workflows regression", () => {
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   });
 
-  it("exposes v0.8.0 release shell without debug shortcut buttons and switches across all 3 independent workflows", async () => {
+  it("exposes v1.0.0 release shell without debug shortcut buttons and switches across all 3 independent workflows", async () => {
     const user = userEvent.setup();
     invokeMock.mockImplementation((command: string) => {
       if (command === "get_app_bootstrap") {
         return Promise.resolve({
           ok: true,
           data: {
-            appVersion: "v0.8.0",
+            appVersion: "v1.0.0",
             dataDir: "C:\\Users\\test\\AppData\\Local\\videotool",
             dbPath:
               "C:\\Users\\test\\AppData\\Local\\videotool\\db\\videotool.sqlite",
@@ -188,7 +188,7 @@ describe("Phase 8 release UI and independent workflows regression", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText("v0.8.0")).toBeInTheDocument();
+      expect(screen.getByText("v1.0.0")).toBeInTheDocument();
     });
 
     // 최초 릴리즈 UI에는 개발용 모의 작업 및 강제 OOM 점검 버튼이 노출되지 않아야 한다.
