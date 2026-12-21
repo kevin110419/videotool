@@ -7,6 +7,7 @@ pub mod paths;
 pub mod runtime;
 pub mod stt;
 pub mod subtitle;
+pub mod translate;
 
 use config::{load_or_init_config, ConfigLoadResult};
 use db::Database;
@@ -100,6 +101,7 @@ pub fn run() {
             commands::runtime::check_backend_health,
             commands::runtime::dismiss_fallback_notice,
             commands::stt::start_stt_job,
+            commands::translate::start_translate_job,
         ])
         .run(tauri::generate_context!())
         .expect("error while running videotool application");

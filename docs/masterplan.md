@@ -54,8 +54,8 @@ flowchart TD
 | `PRESET-02` | 기본 자막 출력 포맷(SRT/ASS/VTT 중 1종) 및 기본 인코딩 옵션 | `F-06-2` | Phase 4 | 확정 | 출력 포맷: SRT(`.srt`) / 기본 인코딩: UTF-8(BOM 없음) / 외부 자막 입력 지원: SRT(`.srt`) |
 | `PRESET-03` | 기본 Whisper GGML 모델(모델명·양자화 형식) | `F-05-1` | Phase 6 | 확정 | 모델: `large-v3-turbo` / 양자화: `q8_0` (`ggml-large-v3-turbo-q8_0.bin`) |
 | `PRESET-04` | 내장 `config` 기본 VAD 및 Whisper 추론 파라미터 스키마·초기값 | `F-05-2` | Phase 6 | 확정 | `[vad]` `threshold=0.5` (`0.05~0.95`), `min_speech_ms=250` (`50~5000`), `min_silence_ms=500` (`50~10000`), `speech_pad_ms=200` (`0~2000`), `max_speech_s=30.0` (`5.0~120.0`) / `[whisper]` `threads=0` (`0~128`, 자동), `beam_size=5` (`1~16`), `best_of=5` (`1~16`), `temperature=0.0` (`0.0~1.0`), `no_speech_threshold=0.6` (`0.0~1.0`), `entropy_threshold=2.4` (`0.0~10.0`) |
-| `PRESET-05` | 기본 로컬 LLM GGUF 모델 및 기본 번역 대상 언어 | `F-07-1` | Phase 7 | 미확정 | - |
-| `PRESET-06` | 기본 번역 시스템/유저 프롬프트 및 청킹·Sliding Window 크기 | `F-07-1` | Phase 7 | 미확정 | - |
+| `PRESET-05` | 기본 로컬 LLM GGUF 모델 및 기본 번역 대상 언어 | `F-07-1` | Phase 7 | 확정 | 모델: `Qwen3.5-9B` / 양자화: `Q4_K_M` (`Qwen3.5-9B-Q4_K_M.gguf`) / 기본 번역 대상 언어: 한국어(`ko`) |
+| `PRESET-06` | 기본 번역 시스템/유저 프롬프트 및 청킹·Sliding Window 크기 | `F-07-1` | Phase 7 | 확정 | 청킹·윈도우: `chunk_size=20`, `context_before=3`, `context_after=2`, `temperature=0.2`, `n_ctx=8192`, 실패 청크 이분 분할 재시도(최소 1개 세그먼트까지) / 프롬프트: 자막 전문 번역 시스템 프롬프트(`context_before`/`context_after` 참고 전용, `items`의 모든 `id` 누락·추가·병합·순서 변경 금지, JSON 스키마 `{"translations":[{"id":<정수>,"text":"<번역문>"}]}` 강제, `enable_thinking=false`) + `target_language`·`context_before`·`items`·`context_after` JSON 유저 프롬프트 (코드 고정 프리셋) |
 
 > 사용자가 사전 설정 값을 확정하면 본 표의 `상태`를 `확정`으로, `확정 값`을 기록하고 `docs/functions.md`에도 반영한 뒤 해당 Phase를 개시한다.
 
@@ -104,7 +104,7 @@ flowchart TD
 | **Phase 4** | 자막 타임라인 삽입·미리보기·기본 편집 및 입출력 | `v0.4.0` | `F-06-1`, `F-06-2` | Phase 2 | `PRESET-02` | 완료 |
 | **Phase 5** | 하드웨어 감지·온디맨드 다운로드 및 CPU 폴백 | `v0.5.0` | `F-09-1`, `F-09-2` | Phase 1 | 없음 | 완료 |
 | **Phase 6** | Whisper STT 자동 자막 생성 | `v0.6.0` | `F-05-1`, `F-05-2` | Phase 4, Phase 5 | `PRESET-03`, `PRESET-04` | 완료 |
-| **Phase 7** | 로컬 LLM 기반 독립 자막 번역 | `v0.7.0` | `F-07-1` | Phase 4, Phase 5 | `PRESET-05`, `PRESET-06` | 미착수 |
+| **Phase 7** | 로컬 LLM 기반 독립 자막 번역 | `v0.7.0` | `F-07-1` | Phase 4, Phase 5 | `PRESET-05`, `PRESET-06` | 완료 |
 | **Phase 8** | 최초 릴리즈 통합 검증 및 패키징 | `v0.8.0` | 전체 `필수` 통합·비기능 | Phase 3, 6, 7 | 전체 확정 완료 | 미착수 |
 
 > **병렬 진행 가능 경로**: Phase 2 완료 이후 `Phase 3`(편집), `Phase 4`(자막 UI/입출력), Phase 1 완료 이후 `Phase 5`(런타임/다운로더)는 각 Entry Gate가 충족되면 순차 또는 병렬로 진행할 수 있다.
@@ -304,12 +304,12 @@ flowchart TD
 - **종료점 (End Point)**:
   - 편집이나 STT를 거치지 않고 외부 자막 파일만 불러와도 독립적으로 로컬 LLM 번역을 실행하고, 타임스탬프가 보존된 번역 자막을 확인·수정·내보내기할 수 있는 상태
 - **완료 조건 (Exit Gate — 전부 충족 필수)**:
-  - [ ] 외부 자막 파일 단독 입력 및 STT 생성 자막 입력 두 경로 모두에서 로컬 LLM 번역이 정상 완료됨
-  - [ ] 번역 결과의 세그먼트 수, 세그먼트 ID, 시작/종료 타임코드가 원본 자막과 100% 일치함을 자동 테스트로 검증함
-  - [ ] 모의 파싱 오류/세그먼트 누락 응답 주입 시 실패 청크만 분할 재시도하여 복구됨을 단위 테스트로 검증함
-  - [ ] 번역 완료 또는 중도 취소 시 `llama-server` 프로세스가 종료되고 점유 VRAM이 회수됨을 확인함
-  - [ ] GPU OOM/초기화 실패 시 CPU 백엔드로 자동 폴백됨을 확인함
-  - [ ] `cargo test`, `pnpm test`, 앱 빌드가 모두 통과함
+  - [x] 외부 자막 파일 단독 입력 및 STT 생성 자막 입력 두 경로 모두에서 로컬 LLM 번역이 정상 완료됨
+  - [x] 번역 결과의 세그먼트 수, 세그먼트 ID, 시작/종료 타임코드가 원본 자막과 100% 일치함을 자동 테스트로 검증함
+  - [x] 모의 파싱 오류/세그먼트 누락 응답 주입 시 실패 청크만 분할 재시도하여 복구됨을 단위 테스트로 검증함
+  - [x] 번역 완료 또는 중도 취소 시 `llama-server` 프로세스가 종료되고 점유 VRAM이 회수됨을 확인함
+  - [x] GPU OOM/초기화 실패 시 CPU 백엔드로 자동 폴백됨을 확인함
+  - [x] `cargo test`, `pnpm test`, 앱 빌드가 모두 통과함
 
 ---
 

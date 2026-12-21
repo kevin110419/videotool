@@ -137,6 +137,7 @@ async fn exit_gate_tar_gz_remote_manifest_download_and_offline_reuse() {
                     archive_format: ArchiveFormat::TarGz,
                     recommended_vram_mb: Some(6144),
                     entrypoint: Some("llama-server".to_string()),
+                    companion_archives: Vec::new(),
                 }],
             })
             .expect("serialize"),
@@ -172,6 +173,7 @@ async fn exit_gate_tar_gz_remote_manifest_download_and_offline_reuse() {
                 archive_format: ArchiveFormat::TarGz,
                 recommended_vram_mb: Some(6144),
                 entrypoint: Some("llama-server".to_string()),
+                companion_archives: Vec::new(),
             }],
         })
         .expect("serialize manifest");
@@ -317,6 +319,7 @@ async fn exit_gate_rejects_zip_slip_path_traversal_archives() {
                 archive_format: ArchiveFormat::Zip,
                 recommended_vram_mb: None,
                 entrypoint: None,
+                companion_archives: Vec::new(),
             }],
         })
         .expect("json"),

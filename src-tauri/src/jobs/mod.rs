@@ -223,6 +223,26 @@ impl JobContext {
         guard.push(Box::new(hook));
     }
 
+    pub fn track_pid(&self, pid: u32) {
+        let mut guard = self
+            .resources
+            .tracked_pids
+            .lock()
+            .expect("tracked_pids poisoned");
+        if !guard.contains(&pid) {
+            guard.push(pid);
+        }
+    }
+
+    pub fn untrack_pid(&self, pid: u32) {
+        let mut guard = self
+            .resources
+            .tracked_pids
+            .lock()
+            .expect("tracked_pids poisoned");
+        guard.retain(|&tracked| tracked != pid);
+    }
+
     pub fn report_progress(&self, progress: u8, stage: impl Into<String>) {
         let clamped = progress.min(100);
         let snapshot = JobSnapshot {
@@ -747,18 +767,18 @@ fn remove_path_if_exists(path: &Path) {
 }
 
 #[cfg(windows)]
-fn configure_command_for_tree_kill(command: &mut Command) {
+pub fn configure_command_for_tree_kill(command: &mut Command) {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(unix)]
-fn configure_command_for_tree_kill(command: &mut Command) {
+pub fn configure_command_for_tree_kill(command: &mut Command) {
     command.process_group(0);
 }
 
 #[cfg(not(any(windows, unix)))]
-fn configure_command_for_tree_kill(_command: &mut Command) {}
+pub fn configure_command_for_tree_kill(_command: &mut Command) {}
 
 #[cfg(windows)]
 pub fn terminate_process_tree(pid: u32) -> io::Result<()> {

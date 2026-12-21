@@ -1,14 +1,17 @@
 import * as Tabs from "@radix-ui/react-tabs";
 import { useEffect } from "react";
 import { subscribeSttCompleted } from "../services/stt";
+import { subscribeTranslateCompleted } from "../services/translate";
 import { useAppStore } from "../stores/appStore";
 import { useJobStore } from "../stores/jobStore";
 import { useSttStore } from "../stores/sttStore";
+import { useTranslateStore } from "../stores/translateStore";
 import type { WorkspaceId } from "../types/ipc";
 import { EditWorkspace } from "./EditWorkspace";
 import { JobStatusBar } from "./JobStatusBar";
 import { RuntimeStatusPanel } from "./RuntimeStatusPanel";
 import { SttWorkspace } from "./SttWorkspace";
+import { TranslateWorkspace } from "./TranslateWorkspace";
 
 interface WorkspaceDefinition {
   id: WorkspaceId;
@@ -69,6 +72,7 @@ export function WorkspaceShell() {
   useEffect(() => {
     let active = true;
     let unlistenStt: (() => void) | undefined;
+    let unlistenTranslate: (() => void) | undefined;
 
     void subscribeSttCompleted((result) => {
       if (active) {
@@ -82,9 +86,22 @@ export function WorkspaceShell() {
       }
     });
 
+    void subscribeTranslateCompleted((result) => {
+      if (active) {
+        useTranslateStore.getState().handleTranslateCompleted(result);
+      }
+    }).then((fn) => {
+      if (active) {
+        unlistenTranslate = fn;
+      } else {
+        fn();
+      }
+    });
+
     return () => {
       active = false;
       unlistenStt?.();
+      unlistenTranslate?.();
     };
   }, []);
 
@@ -106,7 +123,7 @@ export function WorkspaceShell() {
             videotool
           </h1>
           <span className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-xs font-mono text-zinc-300">
-            {bootstrap?.appVersion ?? "v0.6.0"}
+            {bootstrap?.appVersion ?? "v0.7.0"}
           </span>
         </div>
 
@@ -164,13 +181,7 @@ export function WorkspaceShell() {
             ) : workspace.id === "stt" ? (
               <SttWorkspace />
             ) : (
-              <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-6">
-                <h2 className="text-lg font-semibold text-zinc-50">
-                  {workspace.heading}
-                </h2>
-                <p className="mt-2 text-sm text-zinc-300">{workspace.summary}</p>
-                <p className="mt-3 text-xs text-zinc-400">{workspace.nextPhase}</p>
-              </section>
+              <TranslateWorkspace />
             )}
           </Tabs.Content>
         ))}
