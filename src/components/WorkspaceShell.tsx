@@ -5,6 +5,7 @@ import { useJobStore } from "../stores/jobStore";
 import type { WorkspaceId } from "../types/ipc";
 import { EditWorkspace } from "./EditWorkspace";
 import { JobStatusBar } from "./JobStatusBar";
+import { RuntimeStatusPanel } from "./RuntimeStatusPanel";
 
 interface WorkspaceDefinition {
   id: WorkspaceId;
@@ -80,7 +81,7 @@ export function WorkspaceShell() {
             videotool
           </h1>
           <span className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-xs font-mono text-zinc-300">
-            {bootstrap?.appVersion ?? "v0.4.0"}
+            {bootstrap?.appVersion ?? "v0.5.0"}
           </span>
         </div>
 
@@ -219,6 +220,8 @@ export function WorkspaceShell() {
             </p>
           )}
         </section>
+
+        <RuntimeStatusPanel />
       </main>
       <JobStatusBar />
     </Tabs.Root>

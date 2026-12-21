@@ -4,6 +4,7 @@ pub mod db;
 pub mod jobs;
 pub mod media;
 pub mod paths;
+pub mod runtime;
 pub mod subtitle;
 
 use config::{load_or_init_config, ConfigLoadResult};
@@ -11,6 +12,7 @@ use db::Database;
 use jobs::JobRunner;
 use media::MediaRegistry;
 use paths::AppPaths;
+use runtime::RuntimeManager;
 use std::sync::Mutex;
 use tauri::Manager;
 
@@ -20,6 +22,7 @@ pub struct AppState {
     pub config: Mutex<ConfigLoadResult>,
     pub job_runner: JobRunner,
     pub media_registry: MediaRegistry,
+    pub runtime: RuntimeManager,
 }
 
 impl AppState {
@@ -29,6 +32,7 @@ impl AppState {
         let config_result = load_or_init_config(&paths.config_file)?;
         let job_runner = JobRunner::new(paths.cache_dir.clone());
         let media_registry = MediaRegistry::new();
+        let runtime = RuntimeManager::initialize();
 
         Ok(Self {
             paths,
@@ -36,6 +40,7 @@ impl AppState {
             config: Mutex::new(config_result),
             job_runner,
             media_registry,
+            runtime,
         })
     }
 }
@@ -88,6 +93,11 @@ pub fn run() {
             commands::media::start_export_job,
             commands::subtitle::import_subtitle_file,
             commands::subtitle::export_subtitle_file,
+            commands::runtime::get_runtime_status,
+            commands::runtime::refresh_hardware_detection,
+            commands::runtime::prepare_runtime_asset,
+            commands::runtime::check_backend_health,
+            commands::runtime::dismiss_fallback_notice,
         ])
         .run(tauri::generate_context!())
         .expect("error while running videotool application");
@@ -106,7 +116,12 @@ mod tests {
 
         assert!(state.paths.db_file.is_file());
         assert!(state.paths.config_file.is_file());
-        assert_eq!(state.db.schema_version().expect("schema version"), 1);
+        assert_eq!(state.db.schema_version().expect("schema version"), 2);
+        assert!(state
+            .runtime
+            .hardware_report()
+            .available_backends
+            .contains(&runtime::hardware::BackendKind::Cpu));
 
         let config_state = state.config.lock().expect("config lock");
         assert!(!config_state.recovered);

@@ -1,7 +1,7 @@
 use rusqlite::{params, Connection};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -22,21 +22,44 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "initial_app_meta",
-    sql: "
-        CREATE TABLE IF NOT EXISTS app_meta (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL
-        );
-        INSERT OR IGNORE INTO app_meta (key, value)
-        VALUES ('app_version', 'v0.0.0');
-    ",
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "initial_app_meta",
+        sql: "
+            CREATE TABLE IF NOT EXISTS app_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            INSERT OR IGNORE INTO app_meta (key, value)
+            VALUES ('app_version', 'v0.0.0');
+        ",
+    },
+    Migration {
+        version: 2,
+        name: "runtime_installed_assets",
+        sql: "
+            CREATE TABLE IF NOT EXISTS installed_assets (
+                asset_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                component TEXT NOT NULL,
+                backend TEXT,
+                version TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                install_dir TEXT NOT NULL,
+                entrypoint_path TEXT,
+                installed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_installed_assets_component_backend
+                ON installed_assets (component, backend);
+        ",
+    },
+];
 
+#[derive(Clone)]
 pub struct Database {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
 }
 
 impl Database {
@@ -58,7 +81,7 @@ impl Database {
 
         run_migrations(&mut conn)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
         })
     }
 
@@ -70,6 +93,14 @@ impl Database {
             |row| row.get(0),
         )?;
         Ok(version)
+    }
+
+    pub(crate) fn with_conn<T, F>(&self, f: F) -> Result<T, DbError>
+    where
+        F: FnOnce(&Connection) -> rusqlite::Result<T>,
+    {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        Ok(f(&conn)?)
     }
 }
 
@@ -119,10 +150,10 @@ mod tests {
 
         let db = Database::initialize(&db_path).expect("first init");
         assert!(db_path.is_file());
-        assert_eq!(db.schema_version().expect("version"), 1);
+        assert_eq!(db.schema_version().expect("version"), 2);
         drop(db);
 
         let db_again = Database::initialize(&db_path).expect("second init");
-        assert_eq!(db_again.schema_version().expect("version again"), 1);
+        assert_eq!(db_again.schema_version().expect("version again"), 2);
     }
 }

@@ -116,6 +116,13 @@ pub struct MediaConfig {
     pub ffmpeg_dir: String,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest_url: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -124,6 +131,7 @@ pub struct AppConfig {
     pub media: MediaConfig,
     pub vad: VadConfig,
     pub whisper: WhisperConfig,
+    pub runtime: RuntimeConfig,
 }
 
 impl Default for AppConfig {
@@ -134,6 +142,7 @@ impl Default for AppConfig {
             media: MediaConfig::default(),
             vad: VadConfig::default(),
             whisper: WhisperConfig::default(),
+            runtime: RuntimeConfig::default(),
         }
     }
 }
@@ -320,7 +329,31 @@ fn parse_and_validate(root: &toml::map::Map<String, Value>) -> (AppConfig, Vec<S
         notes.push("[whisper] 섹션이 누락되어 기본값으로 복구했습니다.".to_string());
     }
 
+    // [runtime] 섹션은 선택 항목으로 두어 기존 config.toml과 호환성을 유지한다.
+    if let Some(runtime_val) = root.get("runtime") {
+        if let Some(runtime) = runtime_val.as_table() {
+            if let Some(url_val) = runtime.get("manifest_url") {
+                match url_val.as_str().map(str::trim) {
+                    Some("") => config.runtime.manifest_url = None,
+                    Some(url) if is_valid_manifest_url(url) => {
+                        config.runtime.manifest_url = Some(url.to_string());
+                    }
+                    _ => notes.push(
+                        "runtime.manifest_url 값이 올바른 http(s) URL이 아니어서 기본값으로 복구했습니다."
+                            .to_string(),
+                    ),
+                }
+            }
+        } else {
+            notes.push("[runtime] 섹션 형식이 올바르지 않아 기본값으로 복구했습니다.".to_string());
+        }
+    }
+
     (config, notes)
+}
+
+fn is_valid_manifest_url(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://")) && url.len() > "http://".len()
 }
 
 fn extract_number(value: Option<&Value>) -> Option<f64> {
@@ -376,6 +409,10 @@ min_silence_ms = {min_silence_ms}
 threads = {threads}
 # 빔 탐색 크기 (1 ~ 16)
 beam_size = {beam_size}
+
+[runtime]
+# 원격 자산 카탈로그(manifest.json) URL 오버라이드 (비워두면 내장 카탈로그 사용)
+manifest_url = "{manifest_url}"
 "#,
         schema_version = config.schema_version,
         default_workspace = config.general.default_workspace.as_str(),
@@ -384,6 +421,13 @@ beam_size = {beam_size}
         min_silence_ms = config.vad.min_silence_ms,
         threads = config.whisper.threads,
         beam_size = config.whisper.beam_size,
+        manifest_url = config
+            .runtime
+            .manifest_url
+            .as_deref()
+            .unwrap_or("")
+            .replace('\\', "\\\\")
+            .replace('"', "\\\""),
     )
 }
 
