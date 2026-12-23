@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { extractFileName } from "../services/subtitle";
 import { useMediaStore } from "../stores/mediaStore";
 import {
@@ -22,7 +22,8 @@ interface SubtitleRowProps {
   ) => { ok: boolean; error?: string };
 }
 
-function SubtitleSegmentRow({
+/** 재생 중에는 현재 시간이 계속 바뀌므로, 값이 바뀐 자막 행만 다시 그린다. */
+const SubtitleSegmentRow = memo(function SubtitleSegmentRow({
   segment,
   index,
   selected,
@@ -169,7 +170,7 @@ function SubtitleSegmentRow({
       )}
     </li>
   );
-}
+});
 
 interface SubtitlePanelProps {
   activeMediaFileName?: string | null;
@@ -198,14 +199,17 @@ export function SubtitlePanel({
 
   const currentMs = Math.max(0, Math.round(currentTime * 1000));
 
-  const handleSelectRow = (segment: SubtitleSegment, forceSeek = false) => {
-    selectSegment(segment.id);
-    const nowMs = Math.round(useMediaStore.getState().currentTime * 1000);
-    const insideRange = segment.startMs <= nowMs && nowMs < segment.endMs;
-    if (forceSeek || !insideRange) {
-      setCurrentTime(segment.startMs / 1000);
-    }
-  };
+  const handleSelectRow = useCallback(
+    (segment: SubtitleSegment, forceSeek = false) => {
+      selectSegment(segment.id);
+      const nowMs = Math.round(useMediaStore.getState().currentTime * 1000);
+      const insideRange = segment.startMs <= nowMs && nowMs < segment.endMs;
+      if (forceSeek || !insideRange) {
+        setCurrentTime(segment.startMs / 1000);
+      }
+    },
+    [selectSegment, setCurrentTime],
+  );
 
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-950/70 p-4">

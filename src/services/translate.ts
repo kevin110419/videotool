@@ -13,7 +13,7 @@ export const TRANSLATE_COMPLETED_EVENT = "translate://completed";
 export interface StartTranslateJobRequest {
   source: TranslateInputSource;
   filePath?: string | null;
-  segments?: SubtitleSegment[] | null;
+  segments: SubtitleSegment[];
   manifestOverride?: string | null;
 }
 
@@ -28,7 +28,7 @@ export async function startTranslateJob(
     onEvent,
     source: request.source,
     filePath: request.filePath ?? null,
-    segments: request.segments ?? null,
+    segments: request.segments,
     manifestOverride: request.manifestOverride ?? null,
   });
 }

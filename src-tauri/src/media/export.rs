@@ -1,6 +1,9 @@
+use super::ffprobe::parse_rational_fps;
 use super::proxy::parse_ffmpeg_progress_sec;
-use super::{MediaError, MediaMetadata, MediaRegistry};
+use super::{hide_console_window, MediaError, MediaMetadata, MediaRegistry};
 use crate::jobs::{JobContext, JobError};
+use crate::subtitle::srt::format_srt_timestamp;
+use futures_util::{stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
@@ -19,6 +22,8 @@ pub const PRESET_REENCODE_AUDIO_BITRATE: &str = "96k";
 
 const MIN_CLIP_DURATION_SEC: f64 = 0.01;
 const FPS_COMPAT_TOLERANCE: f64 = 0.05;
+/// 컷 시각을 화면에 보이는 프레임의 시작으로 맞추는 최대 거리. 멈춘 화면처럼 더 긴 프레임에서는 지정한 시각을 유지한다.
+const MAX_FRAME_SNAP_SEC: f64 = 0.1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,6 +90,10 @@ pub struct ResolvedExportClip {
     pub metadata: MediaMetadata,
     pub start_sec: f64,
     pub end_sec: f64,
+    /// 스트림 복사로 이 구간만 꺼내는 (탐색 시각, dts 상한). `None`이면 삭제한 장면이 함께 복사되므로 재인코딩해야 한다.
+    pub copy_range: Option<(f64, f64)>,
+    /// 재인코딩할 때 첫 프레임까지 온전히 디코딩되는 탐색 시각
+    pub decode_from_sec: f64,
 }
 
 impl ResolvedExportClip {
@@ -93,8 +102,9 @@ impl ResolvedExportClip {
     }
 }
 
-pub fn resolve_export_clips(
+pub async fn resolve_export_clips(
     registry: &MediaRegistry,
+    ffmpeg_bin: &Path,
     clips: &[ExportCutClip],
 ) -> Result<Vec<ResolvedExportClip>, MediaError> {
     if clips.is_empty() {
@@ -103,63 +113,198 @@ pub fn resolve_export_clips(
         ));
     }
 
-    let mut resolved = Vec::with_capacity(clips.len());
-    for (idx, clip) in clips.iter().enumerate() {
-        let entry = registry
-            .get(&clip.media_id)
-            .ok_or_else(|| MediaError::MediaNotFound(clip.media_id.clone()))?;
-
-        if !entry.source_path.is_file() {
-            return Err(MediaError::FileNotFound(
-                entry.source_path.to_string_lossy().into_owned(),
-            ));
-        }
-
-        if !clip.start_sec.is_finite() || !clip.end_sec.is_finite() {
-            return Err(MediaError::InvalidExportInput(format!(
-                "클립 #{}의 시작/종료 시각이 유효하지 않습니다.",
-                idx + 1
-            )));
-        }
-
-        let max_dur = entry.metadata.duration_sec;
-        let start = clip.start_sec.clamp(0.0, max_dur);
-        let end = clip.end_sec.clamp(0.0, max_dur);
-        if end - start < MIN_CLIP_DURATION_SEC {
-            return Err(MediaError::InvalidExportInput(format!(
-                "클립 #{}({})의 구간 길이가 너무 짧습니다.",
-                idx + 1,
-                entry.metadata.file_name
-            )));
-        }
-
-        resolved.push(ResolvedExportClip {
-            source_path: entry.source_path,
-            metadata: entry.metadata,
-            start_sec: start,
-            end_sec: end,
-        });
-    }
-
-    Ok(resolved)
+    let pending: Vec<_> = clips
+        .iter()
+        .enumerate()
+        .map(|(idx, clip)| resolve_export_clip(registry, ffmpeg_bin, idx, clip))
+        .collect();
+    stream::iter(pending).buffered(4).try_collect().await
 }
 
-/// 복수 클립 무손실 병합 전 스트림 호환성(비디오 코덱, 해상도, FPS, 픽셀 포맷, 오디오)을 검증한다.
-pub fn check_stream_compatibility(clips: &[ResolvedExportClip]) -> CompatibilityReport {
-    if clips.len() <= 1 {
-        return CompatibilityReport {
-            compatible: true,
-            mismatches: Vec::new(),
-            summary: "단일 클립으로 무손실 저장이 가능합니다.".to_string(),
-        };
+async fn resolve_export_clip(
+    registry: &MediaRegistry,
+    ffmpeg_bin: &Path,
+    idx: usize,
+    clip: &ExportCutClip,
+) -> Result<ResolvedExportClip, MediaError> {
+    let entry = registry
+        .get(&clip.media_id)
+        .ok_or_else(|| MediaError::MediaNotFound(clip.media_id.clone()))?;
+    let source = &entry.source_path;
+
+    if !source.is_file() {
+        return Err(MediaError::FileNotFound(
+            source.to_string_lossy().into_owned(),
+        ));
     }
 
+    if !clip.start_sec.is_finite() || !clip.end_sec.is_finite() {
+        return Err(MediaError::InvalidExportInput(format!(
+            "클립 #{}의 시작/종료 시각이 유효하지 않습니다.",
+            idx + 1
+        )));
+    }
+
+    let max_dur = entry.metadata.duration_sec;
+    let mut start_sec = clip.start_sec.clamp(0.0, max_dur);
+    let mut end_sec = clip.end_sec.clamp(0.0, max_dur);
+
+    let (mut copy_from, mut decode_from_sec) = (Some(0.0), 0.0);
+    if start_sec > 0.0 {
+        (start_sec, _) = locate_cut(ffmpeg_bin, source, start_sec).await;
+        (copy_from, decode_from_sec) = locate_start(ffmpeg_bin, source, start_sec).await;
+    }
+    let mut copy_until = end_sec;
+    if end_sec < max_dur {
+        (end_sec, copy_until) = locate_cut(ffmpeg_bin, source, end_sec).await;
+    }
+
+    if end_sec - start_sec < MIN_CLIP_DURATION_SEC {
+        return Err(MediaError::InvalidExportInput(format!(
+            "클립 #{}({})의 구간 길이가 너무 짧습니다.",
+            idx + 1,
+            entry.metadata.file_name
+        )));
+    }
+
+    Ok(ResolvedExportClip {
+        source_path: entry.source_path,
+        metadata: entry.metadata,
+        start_sec,
+        end_sec,
+        copy_range: copy_from
+            .filter(|from| *from < copy_until)
+            .map(|from| (from, copy_until)),
+        decode_from_sec,
+    })
+}
+
+/// `at_sec`에 화면에 보이는 프레임의 시각과, 그 앞 프레임까지만 복사하는 dts 상한을 찾는다.
+async fn locate_cut(ffmpeg_bin: &Path, source: &Path, at_sec: f64) -> (f64, f64) {
+    let packets = probe_copied_packets(
+        ffmpeg_bin,
+        source,
+        (at_sec - 1.0).max(0.0).floor(),
+        // 저장 명령과 같이 오디오도 매핑해야 TS에서 시각의 기준점이 같다.
+        &["-map", "0:a:0?", "-copyinkf", "-t", "3"],
+    )
+    .await;
+
+    let shown_sec = packets
+        .iter()
+        .map(|&(pts, _)| pts)
+        .filter(|pts| *pts <= at_sec + 0.001)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let cut_sec = if at_sec - shown_sec <= MAX_FRAME_SNAP_SEC {
+        shown_sec
+    } else {
+        at_sec
+    };
+
+    let mut last_kept_dts = None;
+    for (pts, dts) in packets {
+        if pts > cut_sec - 1e-6 {
+            // 두 패킷의 중간값을 쓰면 시각 반올림에 영향을 받지 않는다.
+            return (
+                cut_sec,
+                last_kept_dts.map_or(dts, |kept: f64| (kept + dts) / 2.0),
+            );
+        }
+        last_kept_dts = Some(dts);
+    }
+    (cut_sec, cut_sec)
+}
+
+/// `start_sec` 프레임부터 복사되는 탐색 시각(키프레임이 아니면 `None`)과, 그 프레임을 온전히 디코딩할 수 있는 탐색 시각을 찾는다.
+async fn locate_start(ffmpeg_bin: &Path, source: &Path, start_sec: f64) -> (Option<f64>, f64) {
+    // FFmpeg는 B-프레임이 있는 MKV에서 요청보다 3/23초 앞을 탐색하고, TS에서는 탐색 위치 다음 키프레임부터 읽는다.
+    for shift in [0.15, 0.0, -1.0, -3.0, -8.0, -20.0, -60.0] {
+        let seek_sec = (start_sec + shift).max(0.0);
+        let packets =
+            probe_copied_packets(ffmpeg_bin, source, seek_sec, &["-frames:v", "1"]).await;
+        let Some(&(first_sec, _)) = packets.first() else {
+            continue;
+        };
+        if shift >= 0.0 && (first_sec - start_sec).abs() < 0.002 {
+            return (Some(seek_sec), start_sec);
+        }
+        if first_sec < start_sec + 0.002 || seek_sec == 0.0 {
+            return (None, seek_sec.min(start_sec));
+        }
+    }
+    (None, 0.0)
+}
+
+/// `seek_sec`부터 스트림 복사할 때 FFmpeg가 실제로 내보내는 비디오 패킷의 (pts, dts)를 디코딩 순서로 읽는다. 실행에 실패하면 빈 목록이다.
+async fn probe_copied_packets(
+    ffmpeg_bin: &Path,
+    source: &Path,
+    seek_sec: f64,
+    output_options: &[&str],
+) -> Vec<(f64, f64)> {
+    let mut cmd = Command::new(ffmpeg_bin);
+    cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-ss"])
+        .arg(format!("{seek_sec:.6}"))
+        .arg("-i")
+        .arg(source)
+        .args(["-map", "0:v:0", "-c", "copy"])
+        .args(output_options)
+        .args(["-f", "framecrc", "-"]);
+    hide_console_window(&mut cmd);
+    let Ok(output) = cmd.output().await else {
+        return Vec::new();
+    };
+
+    let mut time_base = 1.0;
+    let mut packets = Vec::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if let Some(raw) = line.strip_prefix("#tb 0:") {
+            time_base = parse_rational_fps(raw).unwrap_or(1.0);
+        } else if let Some(columns) = line.strip_prefix("0,") {
+            let mut columns = columns.split(',').map(|raw| raw.trim().parse::<f64>());
+            if let (Some(Ok(dts)), Some(Ok(pts))) = (columns.next(), columns.next()) {
+                packets.push((seek_sec + pts * time_base, seek_sec + dts * time_base));
+            }
+        }
+    }
+    packets
+}
+
+/// 모든 클립을 무손실로 저장할 수 있는지 검증한다.
+/// 시작 지점(키프레임)은 모든 클립에서, 스트림 형식(비디오 코덱, 해상도, FPS, 픽셀 포맷, 오디오)은 병합할 때만 확인한다.
+pub fn check_stream_compatibility(
+    clips: &[ResolvedExportClip],
+    mode: ExportMode,
+) -> CompatibilityReport {
     let baseline = &clips[0].metadata;
     let baseline_audio = baseline.audio_streams.first();
     let mut mismatches = Vec::new();
+    let mut starts_off_keyframe = false;
 
-    for (idx, clip) in clips.iter().enumerate().skip(1) {
+    for (idx, clip) in clips.iter().enumerate() {
         let meta = &clip.metadata;
+
+        if clip.copy_range.is_none() {
+            starts_off_keyframe = true;
+            let next_keyframe = meta
+                .keyframe_timestamps_sec
+                .iter()
+                .find(|sec| **sec > clip.start_sec);
+            mismatches.push(CompatibilityMismatch {
+                field: "시작 지점".to_string(),
+                clip_index: idx,
+                file_name: meta.file_name.clone(),
+                expected: next_keyframe.map_or_else(
+                    || "키프레임".to_string(),
+                    |sec| format!("다음 키프레임 {}", format_clock(*sec)),
+                ),
+                actual: format_clock(clip.start_sec),
+            });
+        }
+
+        if idx == 0 || mode == ExportMode::IndividualCuts {
+            continue;
+        }
 
         if !meta.video_codec.eq_ignore_ascii_case(&baseline.video_codec) {
             mismatches.push(CompatibilityMismatch {
@@ -267,18 +412,28 @@ pub fn check_stream_compatibility(clips: &[ResolvedExportClip]) -> Compatibility
         CompatibilityReport {
             compatible: true,
             mismatches,
-            summary: "모든 클립의 스트림 형식이 일치하여 무손실 고속 병합이 가능합니다.".to_string(),
+            summary: "모든 클립을 무손실로 저장할 수 있습니다.".to_string(),
         }
     } else {
-        let count = mismatches.len();
+        let mut summary = format!(
+            "무손실로 저장할 수 없는 항목 {}건이 감지되었습니다. 정밀 재인코딩(MKV / H.264 + Opus)으로 전환하여 저장할 수 있습니다.",
+            mismatches.len()
+        );
+        if starts_off_keyframe {
+            summary.push_str(
+                " 무손실 저장은 키프레임에서만 시작할 수 있으므로, 원본 화질을 유지하려면 클립 시작 지점을 키프레임으로 옮겨 주세요.",
+            );
+        }
         CompatibilityReport {
             compatible: false,
             mismatches,
-            summary: format!(
-                "스트림 형식 불일치 항목 {count}건이 감지되었습니다. 정밀 재인코딩(MKV / H.264 + Opus)으로 전환하여 병합할 수 있습니다."
-            ),
+            summary,
         }
     }
+}
+
+fn format_clock(sec: f64) -> String {
+    format_srt_timestamp((sec * 1000.0).round() as u64).replace(',', ".")
 }
 
 fn format_opt_hz(val: Option<u32>) -> String {
@@ -468,8 +623,11 @@ pub fn build_reencode_merge_args(clips: &[ResolvedExportClip], output: &Path) ->
 
     for clip in clips {
         args.extend([
+            // 클립 시작이 0초가 되도록 옮긴다. 10µs 여유는 시간 단위 반올림으로 첫 프레임이 빠지는 것을 막는다.
+            "-itsoffset".to_string(),
+            format!("{:.6}", clip.decode_from_sec - clip.start_sec + 0.00001),
             "-ss".to_string(),
-            format!("{:.6}", clip.start_sec),
+            format!("{:.6}", clip.decode_from_sec),
             "-t".to_string(),
             format!("{:.6}", clip.duration_sec()),
             "-i".to_string(),
@@ -481,19 +639,20 @@ pub fn build_reencode_merge_args(clips: &[ResolvedExportClip], output: &Path) ->
     let mut concat_inputs = String::new();
 
     for (idx, clip) in clips.iter().enumerate() {
+        let duration = clip.duration_sec();
+        // 영상과 소리를 각자의 첫 시각이 아니라 클립 시작(0초)에 맞춰야, 프레임 간격이 불규칙하거나 소리가 늦게 시작하는 원본에서도 어긋나지 않는다.
         filter_parts.push(format!(
-            "[{idx}:v:0]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,fps={target_fps:.6},format={PRESET_REENCODE_PIX_FMT},setsar=1,setpts=PTS-STARTPTS[v{idx}]"
+            "[{idx}:v:0]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2:black,fps={target_fps:.6}:start_time=0,trim=duration={duration:.6},format={PRESET_REENCODE_PIX_FMT},setsar=1[v{idx}]"
         ));
 
         if has_any_audio {
             if clip.metadata.has_audio {
                 filter_parts.push(format!(
-                    "[{idx}:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{idx}]"
+                    "[{idx}:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,aresample=async=1:first_pts=0,atrim=duration={duration:.6}[a{idx}]"
                 ));
             } else {
                 filter_parts.push(format!(
-                    "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration={:.6},asetpts=PTS-STARTPTS[a{idx}]",
-                    clip.duration_sec()
+                    "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration={duration:.6},asetpts=PTS-STARTPTS[a{idx}]"
                 ));
             }
             concat_inputs.push_str(&format!("[v{idx}][a{idx}]"));
@@ -567,47 +726,39 @@ pub async fn run_export_with_job(
 
     let protected_sources: HashSet<PathBuf> = clips.iter().map(|c| c.source_path.clone()).collect();
 
-    match mode {
+    let output_paths = match mode {
         ExportMode::IndividualCuts => {
-            let output_paths = execute_individual_cuts(
+            execute_individual_cuts(
                 ctx,
                 ffmpeg_bin,
                 clips,
                 output_dir,
                 &protected_sources,
+                use_reencode,
             )
-            .await?;
-            Ok(ExportCompletedEvent {
-                mode,
-                encoding_mode: EncodingMode::Lossless,
-                output_paths: output_paths
-                    .into_iter()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect(),
-                used_reencode: false,
-            })
+            .await?
         }
-        ExportMode::Merge => {
-            let encoding_mode = if use_reencode {
-                EncodingMode::ReencodeMkv
-            } else {
-                EncodingMode::Lossless
-            };
-            let output_path = if use_reencode {
-                execute_reencode_merge(ctx, ffmpeg_bin, clips, output_dir, &protected_sources)
-                    .await?
-            } else {
-                execute_lossless_merge(ctx, ffmpeg_bin, clips, output_dir, &protected_sources)
-                    .await?
-            };
-            Ok(ExportCompletedEvent {
-                mode,
-                encoding_mode,
-                output_paths: vec![output_path.to_string_lossy().into_owned()],
-                used_reencode: use_reencode,
-            })
-        }
-    }
+        ExportMode::Merge if use_reencode => vec![
+            execute_reencode_merge(ctx, ffmpeg_bin, clips, output_dir, &protected_sources).await?,
+        ],
+        ExportMode::Merge => vec![
+            execute_lossless_merge(ctx, ffmpeg_bin, clips, output_dir, &protected_sources).await?,
+        ],
+    };
+
+    Ok(ExportCompletedEvent {
+        mode,
+        encoding_mode: if use_reencode {
+            EncodingMode::ReencodeMkv
+        } else {
+            EncodingMode::Lossless
+        },
+        output_paths: output_paths
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+        used_reencode: use_reencode,
+    })
 }
 
 async fn execute_individual_cuts(
@@ -616,6 +767,7 @@ async fn execute_individual_cuts(
     clips: &[ResolvedExportClip],
     output_dir: &Path,
     protected_sources: &HashSet<PathBuf>,
+    use_reencode: bool,
 ) -> Result<Vec<PathBuf>, JobError> {
     let total_duration: f64 = clips.iter().map(ResolvedExportClip::duration_sec).sum();
     let safe_total = total_duration.max(0.001);
@@ -626,11 +778,13 @@ async fn execute_individual_cuts(
 
     for (idx, clip) in clips.iter().enumerate() {
         ctx.check_cancelled()?;
+        // 재인코딩을 허용해도 무손실로 저장할 수 있는 클립은 그대로 복사한다.
+        let reencode = use_reencode && clip.copy_range.is_none();
         let final_path = build_individual_cut_output_path(
             output_dir,
             &clip.source_path,
             idx + 1,
-            false,
+            reencode,
             &reserved,
             protected_sources,
         );
@@ -649,17 +803,16 @@ async fn execute_individual_cuts(
         ctx.report_progress(base_pct.clamp(5, 95), &stage);
 
         let clip_dur = clip.duration_sec();
-        let args = build_lossless_cut_args(&clip.source_path, clip.start_sec, clip_dur, &temp_output);
-        run_ffmpeg_with_progress(
-            ctx,
-            ffmpeg_bin,
-            &args,
-            clip_dur,
-            base_pct,
-            (5.0 + ((completed_duration + clip_dur) / safe_total) * 90.0).round() as u8,
-            &stage,
-        )
-        .await?;
+        let end_pct = (5.0 + ((completed_duration + clip_dur) / safe_total) * 90.0).round() as u8;
+        if reencode {
+            let args = build_reencode_merge_args(std::slice::from_ref(clip), &temp_output);
+            run_ffmpeg_with_progress(
+                ctx, ffmpeg_bin, &args, clip_dur, base_pct, end_pct, &stage,
+            )
+            .await?;
+        } else {
+            copy_clip(ctx, ffmpeg_bin, clip, &temp_output, base_pct, end_pct, &stage).await?;
+        }
 
         ctx.check_cancelled()?;
         commit_output_file(&temp_output, &final_path)?;
@@ -689,13 +842,7 @@ async fn execute_lossless_merge(
 
         let stage = "무손실 영상 자르기 실행 중...";
         ctx.report_progress(5, stage);
-        let args = build_lossless_cut_args(
-            &clip.source_path,
-            clip.start_sec,
-            clip.duration_sec(),
-            &temp_output,
-        );
-        run_ffmpeg_with_progress(ctx, ffmpeg_bin, &args, clip.duration_sec(), 5, 95, stage).await?;
+        copy_clip(ctx, ffmpeg_bin, clip, &temp_output, 5, 95, stage).await?;
         ctx.check_cancelled()?;
         ctx.report_progress(98, "출력 파일을 저장하는 중...");
         commit_output_file(&temp_output, &final_path)?;
@@ -722,22 +869,7 @@ async fn execute_lossless_merge(
             (5.0 + ((completed_duration + clip.duration_sec()) / safe_total) * 65.0).round() as u8;
         ctx.report_progress(start_pct.clamp(5, 70), &stage);
 
-        let args = build_lossless_cut_args(
-            &clip.source_path,
-            clip.start_sec,
-            clip.duration_sec(),
-            &seg_path,
-        );
-        run_ffmpeg_with_progress(
-            ctx,
-            ffmpeg_bin,
-            &args,
-            clip.duration_sec(),
-            start_pct,
-            end_pct,
-            &stage,
-        )
-        .await?;
+        copy_clip(ctx, ffmpeg_bin, clip, &seg_path, start_pct, end_pct, &stage).await?;
 
         completed_duration += clip.duration_sec();
         segment_paths.push(seg_path);
@@ -812,6 +944,35 @@ fn commit_output_file(temp_output: &Path, final_path: &Path) -> Result<(), JobEr
             Ok(())
         }
     }
+}
+
+/// 클립 구간을 재인코딩 없이 그대로 복사한다.
+async fn copy_clip(
+    ctx: &JobContext,
+    ffmpeg_bin: &Path,
+    clip: &ResolvedExportClip,
+    output: &Path,
+    start_pct: u8,
+    end_pct: u8,
+    stage: &str,
+) -> Result<(), JobError> {
+    let (seek_sec, until_sec) = clip.copy_range.ok_or_else(|| {
+        JobError::Execution(format!(
+            "키프레임에서 시작하지 않는 클립은 무손실로 저장할 수 없습니다: {}",
+            clip.metadata.file_name
+        ))
+    })?;
+    let args = build_lossless_cut_args(&clip.source_path, seek_sec, until_sec - seek_sec, output);
+    run_ffmpeg_with_progress(
+        ctx,
+        ffmpeg_bin,
+        &args,
+        clip.duration_sec(),
+        start_pct,
+        end_pct,
+        stage,
+    )
+    .await
 }
 
 async fn run_ffmpeg_with_progress(
@@ -906,6 +1067,8 @@ mod tests {
             },
             start_sec,
             end_sec,
+            copy_range: Some((start_sec, end_sec)),
+            decode_from_sec: start_sec,
         }
     }
 
@@ -936,7 +1099,7 @@ mod tests {
             ),
         ];
 
-        let report = check_stream_compatibility(&clips);
+        let report = check_stream_compatibility(&clips, ExportMode::Merge);
         assert!(report.compatible);
         assert!(report.mismatches.is_empty());
     }
@@ -968,7 +1131,7 @@ mod tests {
             ),
         ];
 
-        let report = check_stream_compatibility(&clips);
+        let report = check_stream_compatibility(&clips, ExportMode::Merge);
         assert!(!report.compatible);
         let fields: Vec<&str> = report.mismatches.iter().map(|m| m.field.as_str()).collect();
         assert!(fields.contains(&"비디오 코덱"));
@@ -1007,7 +1170,7 @@ mod tests {
             ),
         ];
 
-        let report = check_stream_compatibility(&clips);
+        let report = check_stream_compatibility(&clips, ExportMode::Merge);
         assert!(!report.compatible);
         assert_eq!(report.mismatches.len(), 1);
         assert_eq!(report.mismatches[0].field, "오디오 스트림 유무");

@@ -1,6 +1,6 @@
 # 업데이트 보류 및 검토 대기 항목 (Update Pending)
 
-기준 시점: `v0.8.0` (Phase 8 완료, Windows `NSIS`/`MSI` 및 Linux `.deb`/`AppImage` 패키징 검증 기준)
+기준 시점: `v1.0.1` (Phase 8 완료, Windows `NSIS`/`MSI` 및 Linux `.deb`/`AppImage` 패키징 검증 기준)
 
 본 문서는 즉시 반영하지 않고 추후 업데이트 또는 사용자 검토 후 반영해야 하는 신버전 의존성·바이너리·매니페스트 항목과, 기능 동작 변경 또는 의존성 교체가 수반되는 버그·빌드 이슈를 기록한다.
 
@@ -58,15 +58,11 @@
    - **현상**: `src-tauri/src/runtime/hardware.rs`의 Windows 드라이버 프로빙은 `amdhip64.dll`과 `amdhip64_6.dll`만 검사하며, 최신 AMD 드라이버에 포함된 `amdhip64_7.dll`은 검사하지 않는다. 또한 AMD Radeon 780M iGPU 환경에서 `amdhip64_6.dll` 존재만으로 `rocm_available=true`가 설정되며, DXGI 열거 결과에 동일 iGPU 어댑터가 중복 표시되는 현상이 확인되었다.
    - **작동 방식 변경 지점**: DXGI 어댑터 중복 제거, ROCm 지원 외장 GPU 필터링, `amdhip64_7.dll` 탐지 추가 시 하드웨어 상태 UI 표시와 가용/권장 백엔드 판별 동작이 달라진다.
 
-3. **Tauri 번들 식별자 `com.videotool.app`의 `.app` 접미사 경고**
-   - **현상**: `src-tauri/tauri.conf.json`의 `identifier`가 `"com.videotool.app"`으로 설정되어 있어 Windows/Linux 릴리즈 빌드 시 macOS `.app` 번들 확장자 충돌 경고가 출력된다.
-   - **작동 방식 변경 지점**: 식별자를 변경(예: `com.videotool.desktop`)하면 Windows MSI 업그레이드 식별자, Linux 설치 메타데이터, OS 앱 식별 기준이 변경되어 기존 설치본과 별도 앱으로 인식될 수 있으므로 최초 배포 전 변경 여부 결정이 필요하다.
-
-4. **Linux `AppImage` 빌드 시 `NO_STRIP=true` 및 `APPIMAGE_EXTRACT_AND_RUN=1` 적용 필요**
+3. **Linux `AppImage` 빌드 시 `NO_STRIP=true` 및 `APPIMAGE_EXTRACT_AND_RUN=1` 적용 필요**
    - **현상**: Ubuntu 26.04(최신 glibc/binutils) 및 WSL2 FUSE 미탑재 환경에서는 `linuxdeploy`의 기본 `strip` 및 FUSE 마운트 호환 이슈로 `NO_STRIP=true APPIMAGE_EXTRACT_AND_RUN=1` 설정이 필요하며, 이로 인해 `AppImage` 패키지 크기가 85.79 MiB로 증가한다(`.deb`는 6.65 MiB).
    - **작동 방식 변경 지점**: 공식 Linux 배포 빌드 기준 환경을 Ubuntu 22.04/24.04 LTS 컨테이너·CI로 고정할지, `NO_STRIP=true` 빌드를 유지할지에 따라 배포 바이너리의 glibc 최소 요구 버전과 패키지 크기가 달라진다.
 
-5. **`whisper.cpp` 미등록 GPU 백엔드(Windows Vulkan/ROCm, Linux CUDA/Vulkan/ROCm)의 CPU 폴백 동작**
+4. **`whisper.cpp` 미등록 GPU 백엔드(Windows Vulkan/ROCm, Linux CUDA/Vulkan/ROCm)의 CPU 폴백 동작**
    - **현상**: `ggml-org/whisper.cpp` 공식 릴리즈(`b5907`)에 Linux GPU 및 Windows Vulkan/ROCm 프리빌트가 없어 현재 매니페스트는 Windows `cuda`/`cpu`, Linux `cpu`만 제공한다. AMD/Intel GPU(Windows Vulkan) 또는 Linux NVIDIA GPU 환경에서는 STT 실행 시 `AssetNotFound`를 거쳐 CPU 백엔드로 자동 폴백된다.
    - **작동 방식 변경 지점**: 자체 빌드 바이너리를 호스팅하여 매니페스트에 추가할지, 공식 업스트림 바이너리 제공 범위 내에서 CPU 폴백을 유지할지 배포 신뢰 경계 결정이 필요하다.
 

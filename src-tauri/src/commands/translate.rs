@@ -1,10 +1,10 @@
 use crate::commands::runtime::RUNTIME_FALLBACK_EVENT;
 use crate::commands::IpcResponse;
 use crate::jobs::{JobError, JobEventSink, JobKind, JobSnapshot};
-use crate::subtitle::{import_srt_file, SubtitleSegment};
+use crate::subtitle::SubtitleSegment;
 use crate::translate::{run_translate_pipeline, TranslateError, TranslateInputSource};
 use crate::AppState;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::Arc;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -32,53 +32,28 @@ pub async fn start_translate_job(
     on_event: Channel<JobSnapshot>,
     source: TranslateInputSource,
     file_path: Option<String>,
-    segments: Option<Vec<SubtitleSegment>>,
+    segments: Vec<SubtitleSegment>,
     manifest_override: Option<String>,
 ) -> Result<IpcResponse<JobSnapshot>, ()> {
-    let (input_segments, resolved_source_path, job_label) = match source {
-        TranslateInputSource::ExternalFile => {
-            let trimmed = file_path.as_deref().map(str::trim).unwrap_or("");
-            if trimmed.is_empty() {
-                return Ok(IpcResponse::err(
-                    "TRANSLATE_INVALID_PATH",
-                    "번역할 외부 자막 파일(.srt)을 먼저 선택해 주세요.",
-                    None,
-                ));
-            }
-            let path = PathBuf::from(trimmed);
-            match import_srt_file(&path) {
-                Ok(doc) => {
-                    let label = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("외부 자막")
-                        .to_string();
-                    (doc.segments, doc.source_path, label)
-                }
-                Err(err) => {
-                    return Ok(IpcResponse::err(
-                        "TRANSLATE_SUBTITLE_LOAD_FAILED",
-                        err.to_string(),
-                        None,
-                    ));
-                }
-            }
-        }
-        TranslateInputSource::SttSubtitles => {
-            let segs = segments.unwrap_or_default();
-            if segs.is_empty() {
-                return Ok(IpcResponse::err(
-                    "TRANSLATE_EMPTY_SUBTITLES",
-                    "번역할 STT 자막 세그먼트가 없습니다.",
-                    None,
-                ));
-            }
-            let cleaned_path = file_path
-                .map(|p| p.trim().to_string())
-                .filter(|p| !p.is_empty());
-            (segs, cleaned_path, "STT 자막".to_string())
-        }
-    };
+    if segments.is_empty() {
+        return Ok(IpcResponse::err(
+            "TRANSLATE_EMPTY_SUBTITLES",
+            "번역할 자막 세그먼트가 없습니다.",
+            None,
+        ));
+    }
+    let source_path = file_path
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    let job_label = match source {
+        TranslateInputSource::ExternalFile => source_path
+            .as_deref()
+            .and_then(|p| Path::new(p).file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("외부 자막"),
+        TranslateInputSource::SttSubtitles => "STT 자막",
+    }
+    .to_string();
 
     let paths = state.paths.clone();
     let db = state.db.clone();
@@ -99,9 +74,9 @@ pub async fn start_translate_job(
                     &paths,
                     &db,
                     &app_state.runtime,
-                    input_segments,
+                    segments,
                     source,
-                    resolved_source_path,
+                    source_path,
                     manifest_override.as_deref(),
                     &ctx,
                     |fallback_event| {

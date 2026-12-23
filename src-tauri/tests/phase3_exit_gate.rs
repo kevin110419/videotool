@@ -13,7 +13,7 @@ use videotool_lib::media::downloader::{
 };
 use videotool_lib::media::export::{
     check_stream_compatibility, resolve_export_clips, run_export_with_job, ExportCutClip,
-    ExportMode,
+    ExportMode, ResolvedExportClip,
 };
 use videotool_lib::media::{ffprobe, resolve_ffmpeg_tools, FfmpegTools, MediaRegistry};
 use videotool_lib::paths::AppPaths;
@@ -139,8 +139,10 @@ async fn real_single_cut_individual_and_multi_clip_lossless_merge_verified_by_ff
         },
     ];
 
-    let resolved = resolve_export_clips(&registry, &cut_clips).expect("resolve clips");
-    let compat = check_stream_compatibility(&resolved);
+    let resolved = resolve_export_clips(&registry, &tools.ffmpeg, &cut_clips)
+        .await
+        .expect("resolve clips");
+    let compat = check_stream_compatibility(&resolved, ExportMode::Merge);
     assert!(compat.compatible, "identical clips must be compatible");
 
     let cache_dir = temp.path().join("cache");
@@ -285,6 +287,7 @@ async fn real_incompatible_streams_detected_and_reencoded_with_preset_01_mkv() {
 
     let resolved = resolve_export_clips(
         &registry,
+        &tools.ffmpeg,
         &[
             ExportCutClip {
                 media_id: reg_a.id,
@@ -298,9 +301,10 @@ async fn real_incompatible_streams_detected_and_reencoded_with_preset_01_mkv() {
             },
         ],
     )
+    .await
     .expect("resolve");
 
-    let report = check_stream_compatibility(&resolved);
+    let report = check_stream_compatibility(&resolved, ExportMode::Merge);
     assert!(!report.compatible);
     assert!(report.mismatches.iter().any(|m| m.field == "비디오 코덱"));
     assert!(report.mismatches.iter().any(|m| m.field == "해상도"));
@@ -361,6 +365,231 @@ async fn real_incompatible_streams_detected_and_reencoded_with_preset_01_mkv() {
     );
 }
 
+/// 프레임 번호를 밝고 어두운 막대 10개(2진수)로 그려, 재인코딩한 뒤에도 어떤 원본 프레임인지 읽을 수 있게 한다.
+const FRAME_NUMBER_BARS: &str =
+    "geq=lum='if(gt(mod(floor(N/pow(2,floor(X/32))),2),0.5),220,30)':cb=128:cr=128";
+
+/// 30fps, 12초, 키프레임 60프레임 간격, B-프레임이 있는 H.264 + AAC 원본을 만든다.
+fn generate_numbered_video(ffmpeg: &Path, out: &Path, extra_filter: &str) {
+    let status = Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg(format!(
+            "color=black:size=320x64:rate=30:duration=12,{FRAME_NUMBER_BARS}{extra_filter}"
+        ))
+        .args(["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=12"])
+        .args(["-c:v", "libx264", "-g", "60", "-sc_threshold", "0", "-bf", "2"])
+        .args(["-pix_fmt", "yuv420p", "-c:a", "aac"])
+        .arg(out)
+        .status()
+        .expect("generate numbered video");
+    assert!(status.success(), "numbered video generation failed");
+}
+
+fn read_frame_numbers(ffmpeg: &Path, path: &Path) -> Vec<u32> {
+    let output = Command::new(ffmpeg)
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-map", "0:v:0", "-vf", "scale=10:1:flags=area,format=gray"])
+        .args(["-fps_mode", "passthrough", "-f", "rawvideo", "-"])
+        .output()
+        .expect("read frame numbers");
+    output
+        .stdout
+        .chunks(10)
+        .map(|bars| {
+            bars.iter()
+                .enumerate()
+                .map(|(bit, luma)| u32::from(*luma > 125) << bit)
+                .sum()
+        })
+        .collect()
+}
+
+/// 파일 시작부터 첫 비디오 프레임까지의 시간(초). TS에서는 0이 아니다.
+fn first_frame_offset_sec(ffprobe: &Path, path: &Path) -> f64 {
+    let output = Command::new(ffprobe)
+        .args(["-v", "error", "-select_streams", "v:0", "-of", "csv=p=0"])
+        .args(["-show_entries", "stream=start_time:format=start_time"])
+        .arg(path)
+        .output()
+        .expect("read start times");
+    let times: Vec<f64> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse().ok())
+        .collect();
+    // FFprobe 버전에 따라 TS의 스트림 시작 시각이 두 번 출력되며, 파일 시작 시각은 항상 마지막이다.
+    times[0] - times[times.len() - 1]
+}
+
+async fn run_export(
+    tools: &FfmpegTools,
+    clips: &[ResolvedExportClip],
+    mode: ExportMode,
+    use_reencode: bool,
+    dir: &Path,
+) -> (JobStatus, Vec<String>) {
+    let runner = JobRunner::new(dir.join("cache"));
+    let (ffmpeg, clips, out_dir) = (tools.ffmpeg.clone(), clips.to_vec(), dir.join("out"));
+    let outputs = Arc::new(Mutex::new(Vec::new()));
+    let outputs_slot = outputs.clone();
+    let handle = runner
+        .start_job("컷 저장", JobKind::General, Arc::new(NoopEventSink), move |ctx| {
+            Box::pin(async move {
+                let completed =
+                    run_export_with_job(&ctx, &ffmpeg, &clips, mode, &out_dir, use_reencode)
+                        .await?;
+                *outputs_slot.lock().unwrap() = completed.output_paths;
+                Ok(())
+            })
+        })
+        .expect("start export");
+    let status = handle.join_handle.await.expect("join export").status;
+    let outputs = outputs.lock().unwrap().clone();
+    (status, outputs)
+}
+
+#[tokio::test]
+async fn saved_cuts_never_contain_deleted_frames() {
+    let temp = TempDir::new().expect("temp dir");
+    let Some(tools) = find_local_ffmpeg(temp.path()) else {
+        return;
+    };
+    let mp4 = temp.path().join("talk.mp4");
+    generate_numbered_video(&tools.ffmpeg, &mp4, "");
+
+    // 컨테이너마다 FFmpeg가 탐색하는 위치가 다르다.
+    for ext in ["mp4", "mkv", "ts"] {
+        let dir = temp.path().join(ext);
+        fs::create_dir_all(&dir).expect("container dir");
+        let source = dir.join(format!("talk.{ext}"));
+        let status = Command::new(&tools.ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(&mp4)
+            .args(["-c", "copy"])
+            .arg(&source)
+            .status()
+            .expect("remux");
+        assert!(status.success());
+
+        let registry = MediaRegistry::new();
+        let mut probed = ffprobe::probe_media_file(&tools.ffprobe, &source)
+            .await
+            .expect("probe");
+        probed.metadata.keyframe_timestamps_sec =
+            ffprobe::probe_keyframes(&tools.ffprobe, &source)
+                .await
+                .expect("keyframes");
+        let media_id = registry
+            .register_or_update(source.clone(), probed.modified_epoch_ms, probed.metadata)
+            .id;
+        let offset = first_frame_offset_sec(&tools.ffprobe, &source);
+        // 재생 헤드가 프레임 중간에 있어도 그 프레임부터 잘라야 한다.
+        let clip = |from: u32, to: u32| ExportCutClip {
+            media_id: media_id.clone(),
+            start_sec: if from == 0 { 0.0 } else { offset + (f64::from(from) + 0.5) / 30.0 },
+            end_sec: offset + (f64::from(to) + 0.5) / 30.0,
+        };
+        let frames = |path: &str| read_frame_numbers(&tools.ffmpeg, Path::new(path));
+
+        // 1) 두 클립 모두 키프레임(0, 120)에서 시작: 무손실로 저장하고, 끝에서만 최대 2프레임이 빠질 수 있다.
+        let on_keyframes = resolve_export_clips(
+            &registry,
+            &tools.ffmpeg,
+            &[clip(0, 100), clip(120, 201)],
+        )
+        .await
+        .expect("resolve keyframe cuts");
+        for mode in [ExportMode::Merge, ExportMode::IndividualCuts] {
+            assert!(check_stream_compatibility(&on_keyframes, mode).compatible, "{ext}");
+        }
+        let (status, outputs) =
+            run_export(&tools, &on_keyframes, ExportMode::Merge, false, &dir.join("1")).await;
+        assert_eq!(status, JobStatus::Completed, "{ext}");
+        let merged = frames(&outputs[0]);
+        let second_start = merged.iter().position(|n| *n == 120).expect("second clip");
+        assert!((98..=100).contains(&second_start), "{ext}: {merged:?}");
+        assert!(merged[..second_start].iter().copied().eq(0..second_start as u32), "{ext}");
+        let second_len = (merged.len() - second_start) as u32;
+        assert!((79..=81).contains(&second_len), "{ext}: {merged:?}");
+        assert!(merged[second_start..].iter().copied().eq(120..120 + second_len), "{ext}");
+
+        // 2) 두 번째 클립이 키프레임 사이에서 시작: 재인코딩을 안내하고, 허용하지 않으면 저장하지 않는다.
+        let off_keyframe =
+            resolve_export_clips(&registry, &tools.ffmpeg, &[clip(0, 100), clip(150, 210)])
+                .await
+                .expect("resolve mid-GOP cut");
+        for mode in [ExportMode::Merge, ExportMode::IndividualCuts] {
+            let report = check_stream_compatibility(&off_keyframe, mode);
+            assert_eq!(report.mismatches.len(), 1, "{ext}: {report:?}");
+            assert_eq!(report.mismatches[0].field, "시작 지점");
+            assert_eq!(report.mismatches[0].clip_index, 1);
+            assert!(report.mismatches[0].expected.starts_with("다음 키프레임 00:00:06.0"));
+        }
+        let (status, outputs) =
+            run_export(&tools, &off_keyframe, ExportMode::Merge, false, &dir.join("2")).await;
+        assert_eq!(status, JobStatus::Failed, "{ext}");
+        assert!(outputs.is_empty());
+
+        // 3) 재인코딩 병합은 프레임이 정확히 일치한다.
+        let (status, outputs) =
+            run_export(&tools, &off_keyframe, ExportMode::Merge, true, &dir.join("3")).await;
+        assert_eq!(status, JobStatus::Completed, "{ext}");
+        let mut merged = frames(&outputs[0]);
+        // TS는 소리가 영상보다 먼저 시작하므로 첫 프레임이 한 번 더 들어갈 수 있다.
+        merged.dedup();
+        assert_eq!(merged, (0..100).chain(150..210).collect::<Vec<_>>(), "{ext}");
+
+        // 4) 개별 컷은 필요한 클립만 재인코딩한다.
+        let (status, outputs) =
+            run_export(&tools, &off_keyframe, ExportMode::IndividualCuts, true, &dir.join("4"))
+                .await;
+        assert_eq!(status, JobStatus::Completed, "{ext}");
+        assert!(outputs[0].ends_with(&format!("talk_cut_001.{ext}")), "{outputs:?}");
+        assert!(outputs[1].ends_with("talk_cut_002.mkv"), "{outputs:?}");
+        assert_eq!(frames(&outputs[1]), (150..210).collect::<Vec<_>>(), "{ext}");
+    }
+}
+
+#[tokio::test]
+async fn reencoded_cut_inside_a_long_frame_keeps_the_picture_on_time() {
+    let temp = TempDir::new().expect("temp dir");
+    let Some(tools) = find_local_ffmpeg(temp.path()) else {
+        return;
+    };
+    // 99번 프레임이 1.4초 동안 멈춰 있는 가변 프레임레이트 원본
+    let source = temp.path().join("screen.mp4");
+    generate_numbered_video(&tools.ffmpeg, &source, ",select='not(between(n,100,139))'");
+
+    let registry = MediaRegistry::new();
+    let probed = ffprobe::probe_media_file(&tools.ffprobe, &source)
+        .await
+        .expect("probe");
+    let fps = probed.metadata.fps;
+    let media_id = registry
+        .register_or_update(source.clone(), probed.modified_epoch_ms, probed.metadata)
+        .id;
+    let clips = resolve_export_clips(
+        &registry,
+        &tools.ffmpeg,
+        &[ExportCutClip {
+            media_id,
+            start_sec: 4.0,
+            end_sec: 6.0,
+        }],
+    )
+    .await
+    .expect("resolve");
+    let (status, outputs) =
+        run_export(&tools, &clips, ExportMode::Merge, true, temp.path()).await;
+    assert_eq!(status, JobStatus::Completed);
+
+    // 141번 프레임(원본 4.7초)은 결과의 0.7초에 있어야 하고, 6초(180번) 이후의 프레임은 없어야 한다.
+    let saved = read_frame_numbers(&tools.ffmpeg, Path::new(&outputs[0]));
+    let index = saved.iter().position(|n| *n == 141).expect("frame 141");
+    assert!((index as f64 / fps - 0.7).abs() < 0.05, "{fps} fps: {saved:?}");
+    assert!(saved.iter().all(|n| (140..180).contains(n)), "{saved:?}");
+}
+
 #[tokio::test]
 async fn cancel_export_terminates_ffmpeg_and_cleans_partial_temp_files() {
     let temp = TempDir::new().expect("temp dir");
@@ -380,6 +609,7 @@ async fn cancel_export_terminates_ffmpeg_and_cleans_partial_temp_files() {
 
     let resolved = resolve_export_clips(
         &registry,
+        &tools.ffmpeg,
         &[
             ExportCutClip {
                 media_id: reg.id.clone(),
@@ -393,6 +623,7 @@ async fn cancel_export_terminates_ffmpeg_and_cleans_partial_temp_files() {
             },
         ],
     )
+    .await
     .expect("resolve");
 
     let cache_dir = temp.path().join("cache");

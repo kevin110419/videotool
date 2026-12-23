@@ -24,7 +24,7 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
 - **단일 트랙 컷 편집 및 내보내기**
   - In/Out 구간 지정, 클립 분할(Split), 삭제(Delete), 순서 재배열, 다중 파일 단일 트랙 배치
   - 무손실 고속 모드(`-c copy` + `concat` demuxer) 기반 단일 파일 병합 및 개별 컷 일괄 저장
-  - 병합 전 스트림 호환성(코덱·해상도·FPS·픽셀 포맷·오디오) 사전 검증 및 불일치 시 정밀 재인코딩(`MKV` / `libx264` CRF 21 / `libopus` 96k) 전환 확인 대화상자 제공
+  - 저장 전 컷 시작 지점의 키프레임 여부와 병합할 스트림의 호환성(코덱·해상도·FPS·픽셀 포맷·오디오) 검증, 조건에 맞지 않으면 정밀 재인코딩(`MKV` / `libx264` CRF 21 / `libopus` 96k) 전환 확인 대화상자 제공
 - **자막 편집 및 SRT 입출력**
   - 외부 SRT(`.srt`) 파일 불러오기, 세그먼트 텍스트·시작/종료 타임코드 직접 수정
   - UTF-8(BOM 없음) 규격 SRT 파일 내보내기
@@ -41,7 +41,7 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
   - 원본 언어 자동 인식(`Auto Detect`) 및 감지 언어 결과 표시
 - **Silero VAD 전처리 및 내장 설정 제어**
   - ONNX Runtime(CPU) 기반 Silero VAD 전처리로 무음 구간 환각 억제 및 발화 타임스탬프 매핑
-  - OS 표준 앱 데이터 경로의 `config.toml`에서 `[vad]`·`[whisper]` 파라미터 직접 수정 및 오류 값 자동 기본값 복구 지원
+  - OS 표준 앱 데이터 경로의 `config.toml`에서 `[vad]`·`[whisper]` 파라미터 직접 수정(UTF-8로 저장) 및 오류 값 자동 기본값 복구 지원
 - **편집기 즉시 연동**
   - 생성된 자막 세그먼트를 타임라인·미리보기 오버레이·자막 편집기에 자동 삽입하여 즉시 수정 및 SRT 내보내기 가능
 
@@ -52,7 +52,7 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
 ![로컬 LLM 자막 번역 작업 영역](docs/screenshots/translate-workspace.png)
 
 - **독립 번역 파이프라인**
-  - 편집·STT 단계 없이 외부 SRT 파일 단독 입력 또는 STT 생성 자막 입력으로 번역 실행
+  - 편집·STT 단계 없이 외부 SRT 파일 단독 입력 또는 STT 생성 자막 입력으로 번역 실행(자막 편집기에서 수정한 내용 반영)
   - `llama.cpp`(`llama-server`)를 `127.0.0.1` 동적 포트 및 일회성 세션 토큰으로 격리 기동하고 작업 종료·취소 즉시 프로세스 종료 및 VRAM 회수
 - **문맥 유지 청킹 및 타임스탬프 정합성 보장**
   - 기본 모델 `Qwen3.5-9B` (`Q4_K_M` 양자화, `Qwen3.5-9B-Q4_K_M.gguf`), 기본 대상 언어 한국어(`ko`) 적용
@@ -68,12 +68,13 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
 - **경량 설치 패키지 및 온디맨드 다운로드**
   - 초기 설치 패키지에 대용량 미디어·GPU 런타임 및 AI 모델 미포함
   - 기능 최초 실행 시 OS·아키텍처·GPU·드라이버(CUDA / Vulkan / ROCm / CPU)를 자동 감지해 필요한 FFmpeg, `whisper.cpp`, `llama.cpp`, ONNX Runtime 및 기본 모델만 다운로드
+  - STT GPU 가속은 Windows의 NVIDIA GPU(CUDA)에서만 지원하며, 그 외 환경에서는 STT를 CPU로 실행
   - 모든 다운로드 자산 대상 SHA-256 무결성 검증(불일치 시 폐기) 및 SQLite 설치 인벤토리 관리
 - **GPU 실패 시 CPU 자동 폴백**
   - GPU 백엔드 초기화 실패·드라이버 미호환·VRAM 부족(OOM) 감지 시 크래시 없이 CPU 백엔드로 자동 전환 및 원인 안내
 - **비동기 단일 작업 제어**
   - Tokio 기반 백그라운드 작업 실행, 실시간 진행률(%)·처리 단계 표시
-  - AI 추론 작업 순차 실행 락 적용, 작업 취소 시 하위 사이드카 프로세스 트리 종료 및 임시 파일 정리 보장
+  - AI 추론 작업 순차 실행 락 적용, 작업 취소·앱 종료 시 하위 사이드카 프로세스 트리 종료 및 임시 파일 정리 보장
 
 ---
 
@@ -81,13 +82,15 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
 
 ### 설치 패키지 (GitHub Releases)
 
-- **Windows (x64)**: `videotool_1.0.0_x64-setup.exe` (NSIS) 또는 `videotool_1.0.0_x64_en-US.msi` (MSI)
-- **Linux (x64)**: `videotool_1.0.0_amd64.deb` (`.deb`) 또는 `videotool_1.0.0_amd64.AppImage` (`AppImage`)
+- **Windows (x64)**: `videotool_<버전>_x64-setup.exe` (NSIS) 또는 `videotool_<버전>_x64_en-US.msi` (MSI)
+- **Linux (x64)**: `videotool_<버전>_amd64.deb` (`.deb`) 또는 `videotool_<버전>_amd64.AppImage` (`AppImage`)
 
 ### 로컬 데이터 경로
 
 - **Windows**: `%LOCALAPPDATA%\videotool\` (`db/`, `config/config.toml`, `runtimes/`, `models/`, `cache/`)
 - **Linux**: `~/.local/share/videotool/` (`db/`, `config/config.toml`, `runtimes/`, `models/`, `cache/`)
+
+앱을 제거해도 이 폴더는 남습니다. 내려받은 런타임과 모델이 차지한 디스크 공간을 회수하려면 앱 제거 후 이 폴더를 직접 삭제합니다.
 
 ### 개발 환경 실행 및 빌드
 

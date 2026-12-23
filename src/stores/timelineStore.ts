@@ -27,6 +27,7 @@ function allocateClipId(): string {
 }
 
 export interface PendingReencodeConfirm {
+  mode: ExportMode;
   outputDir: string;
   report: CompatibilityReport;
   clips: ExportCutClip[];
@@ -361,40 +362,24 @@ export const useTimelineStore = create<TimelineStoreState>()(
 
       const exportClips = toExportCutClips(clips);
 
-      if (mode === "merge") {
-        set((state) => {
-          state.checkingCompatibility = true;
-        });
+      set((state) => {
+        state.checkingCompatibility = true;
+      });
 
-        try {
-          const report = await checkExportCompatibility(exportClips);
+      try {
+        const report = await checkExportCompatibility(exportClips, mode);
+        if (!report.compatible) {
           set((state) => {
-            state.checkingCompatibility = false;
-          });
-
-          if (!report.compatible) {
-            set((state) => {
-              state.pendingReencodeConfirm = {
-                outputDir,
-                report,
-                clips: exportClips,
-              };
-            });
-            return;
-          }
-        } catch (err) {
-          set((state) => {
-            state.checkingCompatibility = false;
-            state.exportError =
-              err instanceof Error
-                ? err.message
-                : "스트림 호환성을 확인하지 못했습니다.";
+            state.pendingReencodeConfirm = {
+              mode,
+              outputDir,
+              report,
+              clips: exportClips,
+            };
           });
           return;
         }
-      }
 
-      try {
         const snapshot = await startExportJob(
           {
             clips: exportClips,
@@ -412,6 +397,10 @@ export const useTimelineStore = create<TimelineStoreState>()(
               ? err.message
               : "저장 작업을 시작하지 못했습니다.";
         });
+      } finally {
+        set((state) => {
+          state.checkingCompatibility = false;
+        });
       }
     },
 
@@ -424,13 +413,14 @@ export const useTimelineStore = create<TimelineStoreState>()(
       set((state) => {
         state.pendingReencodeConfirm = null;
         state.exportError = null;
+        state.checkingCompatibility = true;
       });
 
       try {
         const snapshot = await startExportJob(
           {
             clips: pending.clips,
-            mode: "merge",
+            mode: pending.mode,
             outputDir: pending.outputDir,
             allowReencode: true,
           },
@@ -442,7 +432,11 @@ export const useTimelineStore = create<TimelineStoreState>()(
           state.exportError =
             err instanceof Error
               ? err.message
-              : "정밀 재인코딩 병합을 시작하지 못했습니다.";
+              : "정밀 재인코딩 저장을 시작하지 못했습니다.";
+        });
+      } finally {
+        set((state) => {
+          state.checkingCompatibility = false;
         });
       }
     },

@@ -76,7 +76,7 @@ export function ExportConfirmDialog() {
         <div className="flex flex-col gap-4">
           <div>
             <h1 id={titleId} className="text-base font-semibold text-zinc-50">
-              스트림 형식 불일치 감지 — 정밀 재인코딩 전환 확인
+              무손실 저장 불가 — 정밀 재인코딩 전환 확인
             </h1>
             <p className="mt-1.5 text-xs leading-relaxed text-zinc-300">
               {pending.report.summary}
@@ -104,7 +104,13 @@ export function ExportConfirmDialog() {
           <div className="rounded-lg border border-blue-900/70 bg-blue-950/30 px-3 py-2.5 text-xs text-blue-200">
             정밀 재인코딩 기본 프리셋: MKV 컨테이너 · H.264 (libx264, CRF 21,
             fast, yuv420p) · Opus 96k · 출력 파일명:{" "}
-            <span className="font-mono">{`{첫번째원본명}_merged.mkv`}</span>
+            <span className="font-mono">
+              {pending.mode === "merge"
+                ? "{첫번째원본명}_merged.mkv"
+                : "{원본명}_cut_{순번}.mkv"}
+            </span>
+            {pending.mode === "individual_cuts" &&
+              " · 위 목록의 클립만 재인코딩하고 나머지는 무손실로 저장합니다."}
           </div>
 
           <form
@@ -126,7 +132,7 @@ export function ExportConfirmDialog() {
               onClick={(e) => handleFallbackAction(e, "confirm")}
               className="min-h-9 rounded-md border border-blue-600 bg-blue-700 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-blue-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
             >
-              정밀 재인코딩으로 병합
+              정밀 재인코딩으로 저장
             </button>
           </form>
         </div>

@@ -113,9 +113,11 @@ export function WorkspaceShell() {
           <h1 className="text-base font-semibold tracking-tight text-zinc-50">
             videotool
           </h1>
-          <span className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-xs font-mono text-zinc-300">
-            {bootstrap?.appVersion ?? "v1.0.0"}
-          </span>
+          {bootstrap && (
+            <span className="rounded border border-zinc-700 bg-zinc-800 px-2 py-0.5 text-xs font-mono text-zinc-300">
+              {bootstrap.appVersion}
+            </span>
+          )}
         </div>
 
         <Tabs.List

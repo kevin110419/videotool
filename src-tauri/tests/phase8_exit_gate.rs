@@ -633,8 +633,10 @@ async fn e2e_workflow1_video_edit_cut_merge_export_and_source_integrity() {
             end_sec: 2.0,
         },
     ];
-    let resolved_compat = resolve_export_clips(&registry, &reordered_cuts).expect("resolve compat");
-    assert!(check_stream_compatibility(&resolved_compat).compatible);
+    let resolved_compat = resolve_export_clips(&registry, &tools.ffmpeg, &reordered_cuts)
+        .await
+        .expect("resolve compat");
+    assert!(check_stream_compatibility(&resolved_compat, ExportMode::Merge).compatible);
 
     let cache_dir = temp.path().join("cache");
     let export_dir = temp.path().join("exports");
@@ -677,6 +679,7 @@ async fn e2e_workflow1_video_edit_cut_merge_export_and_source_integrity() {
     // 2) 이종 포맷 병합 호환성 불일치 감지 및 PRESET-01 정밀 재인코딩
     let mixed_resolved = resolve_export_clips(
         &registry,
+        &tools.ffmpeg,
         &[
             ExportCutClip {
                 media_id: reg_a.id,
@@ -690,8 +693,9 @@ async fn e2e_workflow1_video_edit_cut_merge_export_and_source_integrity() {
             },
         ],
     )
+    .await
     .expect("resolve mixed");
-    assert!(!check_stream_compatibility(&mixed_resolved).compatible);
+    assert!(!check_stream_compatibility(&mixed_resolved, ExportMode::Merge).compatible);
 
     let reencode_slot = Arc::new(Mutex::new(None));
     let reencode_slot_c = reencode_slot.clone();
@@ -1316,7 +1320,7 @@ async fn e2e_real_installed_silero_vad_and_whisper_offline_smoke() {
 }
 
 /// Phase 8 패키징 검증:
-/// `tauri.conf.json` 버전(`1.0.0`) 및 번들 설정에 대용량 GPU 런타임·AI 모델이 미포함됨을 검증하고,
+/// `tauri.conf.json`에 버전이 중복 기재되지 않았고 번들 설정에 대용량 GPU 런타임·AI 모델이 미포함됨을 검증하고,
 /// 릴리즈 설치 패키지(`.exe`/`.msi`)가 생성된 경우 용량 상한(50 MiB 미만)을 검증한다.
 #[test]
 fn e2e_release_bundle_config_and_artifacts_exclude_heavy_runtimes() {
@@ -1325,7 +1329,7 @@ fn e2e_release_bundle_config_and_artifacts_exclude_heavy_runtimes() {
     let raw = fs::read_to_string(&conf_path).expect("read tauri.conf.json");
     let conf: serde_json::Value = serde_json::from_str(&raw).expect("parse tauri.conf.json");
 
-    assert_eq!(conf["version"].as_str(), Some("1.0.0"));
+    assert!(conf.get("version").is_none(), "버전은 Cargo.toml에서만 관리합니다");
     assert_eq!(conf["bundle"]["active"].as_bool(), Some(true));
 
     // resources / externalBin에 대용량 런타임·모델이 번들링되지 않아야 한다.

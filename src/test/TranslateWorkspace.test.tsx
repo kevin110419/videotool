@@ -8,9 +8,11 @@ import { useRuntimeStore } from "../stores/runtimeStore";
 import { useSttStore } from "../stores/sttStore";
 import { useSubtitleStore } from "../stores/subtitleStore";
 import { useTranslateStore } from "../stores/translateStore";
+import type { SttRunResult } from "../types/stt";
 import type { TranslateRunResult } from "../types/translate";
 
 const invokeMock = vi.fn();
+const saveDialogMock = vi.hoisted(() => vi.fn());
 const listenCallbacks = new Map<string, (event: { payload: unknown }) => void>();
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -31,12 +33,13 @@ vi.mock("@tauri-apps/api/event", () => ({
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn().mockResolvedValue("C:\\subtitles\\english_sample.srt"),
-  save: vi.fn().mockResolvedValue("C:\\subtitles\\english_sample_ko.srt"),
+  save: saveDialogMock,
 }));
 
 describe("TranslateWorkspace independent workflow (Phase 7)", () => {
   beforeEach(() => {
     invokeMock.mockReset();
+    saveDialogMock.mockReset().mockResolvedValue(null);
     listenCallbacks.clear();
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
 
@@ -275,5 +278,83 @@ describe("TranslateWorkspace independent workflow (Phase 7)", () => {
         }),
       );
     });
+  });
+
+  it.each([
+    {
+      source: "stt_subtitles" as const,
+      path: "C:\\videos\\talk.mp4",
+      originalName: "talk.srt",
+      translatedName: "talk_ko.srt",
+    },
+    {
+      source: "external_file" as const,
+      path: "C:\\subs\\talk.srt",
+      originalName: "talk_edited.srt",
+      translatedName: "talk_ko.srt",
+    },
+  ])(
+    "translates the corrected text of $source, also on a second run, and suggests matching file names",
+    async ({ source, path, originalName, translatedName }) => {
+      const original = [{ id: "s1", startMs: 0, endMs: 900, text: "Helo." }];
+      const corrected = [{ ...original[0], text: "Hello." }];
+      const translated = [{ ...original[0], text: "안녕하세요." }];
+      if (source === "stt_subtitles") {
+        useSttStore.setState({
+          lastResult: {
+            mediaPath: path,
+            segments: original,
+          } as unknown as SttRunResult,
+        });
+      } else {
+        useTranslateStore.setState({
+          externalFilePath: path,
+          externalSegments: original,
+        });
+      }
+      useTranslateStore.getState().setInputSource(source);
+      useSubtitleStore.getState().setSegments(original, path);
+      useSubtitleStore.getState().updateSegmentText("s1", "Hello.");
+
+      const sentSegments = () =>
+        invokeMock.mock.calls
+          .filter(([command]) => command === "start_translate_job")
+          .map(([, args]) => (args as { segments: unknown }).segments);
+
+      await useSubtitleStore.getState().exportToDialog();
+      expect(saveDialogMock.mock.lastCall?.[0].defaultPath).toBe(originalName);
+
+      await useTranslateStore.getState().runTranslate();
+      expect(sentSegments()).toEqual([corrected]);
+
+      useTranslateStore.getState().handleTranslateCompleted({
+        source,
+        sourcePath: path,
+        segments: translated,
+      } as TranslateRunResult);
+      await useSubtitleStore.getState().exportToDialog();
+      expect(saveDialogMock.mock.lastCall?.[0].defaultPath).toBe(translatedName);
+
+      // 편집기에는 번역문이 있지만 두 번째 실행도 고친 원문을 번역해야 한다.
+      await useTranslateStore.getState().runTranslate();
+      expect(sentSegments()).toEqual([corrected, corrected]);
+    },
+  );
+
+  it("does not start a translation when a subtitle text is empty", async () => {
+    const segments = [{ id: "s1", startMs: 0, endMs: 900, text: "Hello." }];
+    useTranslateStore.setState({
+      externalFilePath: "C:\\subs\\talk.srt",
+      externalSegments: segments,
+    });
+    useSubtitleStore.getState().setSegments(segments, "C:\\subs\\talk.srt");
+    useSubtitleStore.getState().updateSegmentText("s1", " ");
+
+    await useTranslateStore.getState().runTranslate();
+
+    expect(useTranslateStore.getState().error).toContain("자막 #1");
+    expect(
+      invokeMock.mock.calls.some(([command]) => command === "start_translate_job"),
+    ).toBe(false);
   });
 });

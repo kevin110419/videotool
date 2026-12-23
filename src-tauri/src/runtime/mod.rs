@@ -50,12 +50,6 @@ pub enum RuntimeError {
     Job(#[from] JobError),
     #[error("자산 다운로드가 사용자 요청으로 취소되었습니다.")]
     Cancelled,
-    #[error("백엔드 실행 실패 ({backend:?}, {kind:?}): {detail}")]
-    BackendFailed {
-        backend: BackendKind,
-        kind: BackendFailureKind,
-        detail: String,
-    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -95,14 +89,6 @@ impl RuntimeManager {
         }
     }
 
-    pub fn hardware_report(&self) -> HardwareReport {
-        self.state
-            .lock()
-            .expect("runtime state poisoned")
-            .hardware
-            .clone()
-    }
-
     pub fn active_backend(&self) -> BackendKind {
         self.state
             .lock()
@@ -121,7 +107,10 @@ impl RuntimeManager {
 
     pub fn record_fallback(&self, event: FallbackEvent) {
         let mut guard = self.state.lock().expect("runtime state poisoned");
-        guard.active_backend = BackendKind::Cpu;
+        // 이 구성 요소의 GPU용 빌드가 없을 뿐이면, 빌드가 있는 다른 구성 요소는 계속 GPU를 쓴다.
+        if event.failure_kind != BackendFailureKind::RuntimeMissing {
+            guard.active_backend = BackendKind::Cpu;
+        }
         guard.last_fallback = Some(event);
     }
 
@@ -145,5 +134,30 @@ impl RuntimeManager {
             last_fallback: guard.last_fallback.clone(),
             manifest_source,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_gpu_build_does_not_switch_the_other_components_to_cpu() {
+        let mut hardware = detect_hardware();
+        hardware.recommended_backend = BackendKind::Vulkan;
+        let runtime = RuntimeManager::with_hardware(hardware);
+        let fallback = |failure_kind| FallbackEvent {
+            from_backend: BackendKind::Vulkan,
+            to_backend: BackendKind::Cpu,
+            failure_kind,
+            user_message: String::new(),
+            technical_detail: String::new(),
+        };
+
+        runtime.record_fallback(fallback(BackendFailureKind::RuntimeMissing));
+        assert_eq!(runtime.active_backend(), BackendKind::Vulkan);
+
+        runtime.record_fallback(fallback(BackendFailureKind::VramOom));
+        assert_eq!(runtime.active_backend(), BackendKind::Cpu);
     }
 }

@@ -15,13 +15,14 @@ import type {
 import { useJobStore } from "./jobStore";
 import { useRuntimeStore } from "./runtimeStore";
 import { useSttStore } from "./sttStore";
-import { useSubtitleStore } from "./subtitleStore";
+import { useSubtitleStore, validateSubtitleSegments } from "./subtitleStore";
 
 export interface TranslateStoreState {
   inputSource: TranslateInputSource;
   externalFilePath: string | null;
   externalFileName: string | null;
   externalSegments: SubtitleSegment[];
+  lastInput: { sourcePath: string | null; segments: SubtitleSegment[] } | null;
   loadingFile: boolean;
   running: boolean;
   lastResult: TranslateRunResult | null;
@@ -41,6 +42,7 @@ export const useTranslateStore = create<TranslateStoreState>()(
     externalFilePath: null,
     externalFileName: null,
     externalSegments: [],
+    lastInput: null,
     loadingFile: false,
     running: false,
     lastResult: null,
@@ -124,70 +126,73 @@ export const useTranslateStore = create<TranslateStoreState>()(
         return;
       }
 
-      const { inputSource, externalFilePath, running } = get();
+      const {
+        inputSource,
+        externalFilePath,
+        externalSegments,
+        lastInput,
+        running,
+      } = get();
       if (running) {
         return;
       }
 
-      let requestPayload: {
-        source: TranslateInputSource;
-        filePath?: string | null;
-        segments?: SubtitleSegment[] | null;
-      };
+      const fromFile = inputSource === "external_file";
+      const sttResult = useSttStore.getState().lastResult;
+      const stt = sttResult?.segments.length ? sttResult : null;
+      const editor = useSubtitleStore.getState();
+      const sourcePath = fromFile
+        ? externalFilePath
+        : (stt?.mediaPath ?? editor.sourcePath);
 
-      if (inputSource === "external_file") {
-        if (!externalFilePath) {
-          set((state) => {
-            state.error =
-              "번역할 외부 자막 파일(.srt)을 먼저 불러와 주세요.";
-          });
-          return;
+      let segments = fromFile
+        ? externalSegments
+        : (stt?.segments ?? editor.segments);
+      if (editor.sourcePath === sourcePath) {
+        if (!editor.translated) {
+          // 편집기에서 고친 내용을 번역한다.
+          segments = editor.segments;
+        } else if (lastInput?.sourcePath === sourcePath) {
+          // 편집기가 이미 번역문이면 그 번역에 쓴 원문을 다시 번역한다.
+          segments = lastInput.segments;
         }
-        requestPayload = {
-          source: "external_file",
-          filePath: externalFilePath,
-        };
-      } else {
-        const sttResult = useSttStore.getState().lastResult;
-        const subtitleState = useSubtitleStore.getState();
-        const sttSegments =
-          sttResult && sttResult.segments.length > 0
-            ? sttResult.segments
-            : subtitleState.segments;
+      }
 
-        if (sttSegments.length === 0) {
-          set((state) => {
-            state.error =
-              "번역할 STT 자막이 없습니다. STT 작업 영역에서 자막을 생성하거나 외부 SRT 파일을 불러와 주세요.";
-          });
-          return;
-        }
-
-        requestPayload = {
-          source: "stt_subtitles",
-          filePath: sttResult?.mediaPath ?? subtitleState.sourcePath,
-          segments: sttSegments,
-        };
+      const problem =
+        segments.length > 0
+          ? validateSubtitleSegments(segments)
+          : fromFile
+            ? "번역할 외부 자막 파일(.srt)을 먼저 불러와 주세요."
+            : "번역할 STT 자막이 없습니다. STT 작업 영역에서 자막을 생성하거나 외부 SRT 파일을 불러와 주세요.";
+      if (problem) {
+        set((state) => {
+          state.error = problem;
+        });
+        return;
       }
 
       set((state) => {
         state.running = true;
         state.error = null;
+        state.lastInput = { sourcePath, segments };
       });
 
       try {
-        const initial = await startTranslateJob(requestPayload, (snapshot) => {
-          useJobStore.getState().applySnapshot(snapshot);
-          if (snapshot.status === "failed" || snapshot.status === "cancelled") {
-            set((state) => {
-              state.running = false;
-              state.error =
-                snapshot.status === "cancelled"
-                  ? "자막 번역 작업이 취소되었습니다. 로컬 LLM 서버를 종료하고 VRAM을 회수했습니다."
-                  : (snapshot.message ?? "로컬 LLM 자막 번역에 실패했습니다.");
-            });
-          }
-        });
+        const initial = await startTranslateJob(
+          { source: inputSource, filePath: sourcePath, segments },
+          (snapshot) => {
+            useJobStore.getState().applySnapshot(snapshot);
+            if (snapshot.status === "failed" || snapshot.status === "cancelled") {
+              set((state) => {
+                state.running = false;
+                state.error =
+                  snapshot.status === "cancelled"
+                    ? "자막 번역 작업이 취소되었습니다. 로컬 LLM 서버를 종료하고 VRAM을 회수했습니다."
+                    : (snapshot.message ?? "로컬 LLM 자막 번역에 실패했습니다.");
+              });
+            }
+          },
+        );
         useJobStore.getState().applySnapshot(initial);
       } catch (err) {
         set((state) => {
@@ -210,7 +215,7 @@ export const useTranslateStore = create<TranslateStoreState>()(
       // 번역 완료 자막을 Phase 4 자막 편집기 및 타임라인에 반영해 수정·SRT 내보내기를 연동한다.
       useSubtitleStore
         .getState()
-        .setSegments(result.segments, result.sourcePath ?? null);
+        .setSegments(result.segments, result.sourcePath ?? null, true);
 
       if (result.fallbackEvent) {
         useRuntimeStore.getState().applyFallbackEvent(result.fallbackEvent);
@@ -229,6 +234,7 @@ export const useTranslateStore = create<TranslateStoreState>()(
         state.externalFilePath = null;
         state.externalFileName = null;
         state.externalSegments = [];
+        state.lastInput = null;
         state.loadingFile = false;
         state.running = false;
         state.lastResult = null;

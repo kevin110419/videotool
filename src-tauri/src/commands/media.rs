@@ -323,16 +323,22 @@ pub async fn prepare_media_proxy(
 }
 
 #[tauri::command]
-pub fn check_export_compatibility(
+pub async fn check_export_compatibility(
     state: State<'_, AppState>,
     clips: Vec<export::ExportCutClip>,
-) -> IpcResponse<export::CompatibilityReport> {
-    let resolved = match export::resolve_export_clips(&state.media_registry, &clips) {
-        Ok(resolved) => resolved,
-        Err(err) => return map_media_error(err),
+    mode: export::ExportMode,
+) -> Result<IpcResponse<export::CompatibilityReport>, ()> {
+    let tools = match resolve_tools_from_state(&state) {
+        Ok(tools) => tools,
+        Err(err) => return Ok(map_media_error(err)),
     };
 
-    IpcResponse::ok(export::check_stream_compatibility(&resolved))
+    Ok(
+        match export::resolve_export_clips(&state.media_registry, &tools.ffmpeg, &clips).await {
+            Ok(resolved) => IpcResponse::ok(export::check_stream_compatibility(&resolved, mode)),
+            Err(err) => map_media_error(err),
+        },
+    )
 }
 
 #[tauri::command]
@@ -349,33 +355,31 @@ pub async fn start_export_job(
         )));
     }
 
-    let resolved = match export::resolve_export_clips(&state.media_registry, &request.clips) {
-        Ok(resolved) => resolved,
-        Err(err) => return Ok(map_media_error(err)),
-    };
-
     let tools = match resolve_tools_from_state(&state) {
         Ok(tools) => tools,
         Err(err) => return Ok(map_media_error(err)),
     };
 
-    let use_reencode = if request.mode == export::ExportMode::Merge {
-        let compat = export::check_stream_compatibility(&resolved);
-        if !compat.compatible {
-            if !request.allow_reencode {
-                return Ok(IpcResponse::err(
-                    "EXPORT_INCOMPATIBLE_STREAMS",
-                    compat.summary,
-                    None,
-                ));
-            }
-            true
-        } else {
-            false
-        }
-    } else {
-        false
+    let resolved = match export::resolve_export_clips(
+        &state.media_registry,
+        &tools.ffmpeg,
+        &request.clips,
+    )
+    .await
+    {
+        Ok(resolved) => resolved,
+        Err(err) => return Ok(map_media_error(err)),
     };
+
+    let compat = export::check_stream_compatibility(&resolved, request.mode);
+    let use_reencode = !compat.compatible;
+    if use_reencode && !request.allow_reencode {
+        return Ok(IpcResponse::err(
+            "EXPORT_INCOMPATIBLE_STREAMS",
+            compat.summary,
+            None,
+        ));
+    }
 
     let sink: Arc<dyn JobEventSink> = Arc::new(TauriJobEventSink {
         app: app.clone(),

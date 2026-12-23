@@ -15,6 +15,7 @@ use jobs::JobRunner;
 use media::MediaRegistry;
 use paths::AppPaths;
 use runtime::RuntimeManager;
+use std::fs::File;
 use std::sync::Mutex;
 use tauri::Manager;
 
@@ -25,11 +26,13 @@ pub struct AppState {
     pub job_runner: JobRunner,
     pub media_registry: MediaRegistry,
     pub runtime: RuntimeManager,
+    _cache_lock: Option<File>,
 }
 
 impl AppState {
     pub fn bootstrap(paths: AppPaths) -> Result<Self, Box<dyn std::error::Error>> {
         paths.ensure_dirs()?;
+        let cache_lock = paths.lock_and_clear_cache();
         let db = Database::initialize(&paths.db_file)?;
         let config_result = load_or_init_config(&paths.config_file)?;
         let job_runner = JobRunner::new(paths.cache_dir.clone());
@@ -43,6 +46,7 @@ impl AppState {
             job_runner,
             media_registry,
             runtime,
+            _cache_lock: cache_lock,
         })
     }
 }
@@ -96,14 +100,17 @@ pub fn run() {
             commands::subtitle::export_subtitle_file,
             commands::runtime::get_runtime_status,
             commands::runtime::refresh_hardware_detection,
-            commands::runtime::prepare_runtime_asset,
-            commands::runtime::check_backend_health,
             commands::runtime::dismiss_fallback_notice,
             commands::stt::start_stt_job,
             commands::translate::start_translate_job,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running videotool application");
+        .build(tauri::generate_context!())
+        .expect("error while building videotool application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<AppState>().job_runner.shutdown();
+            }
+        });
 }
 
 #[cfg(test)]
@@ -122,11 +129,44 @@ mod tests {
         assert_eq!(state.db.schema_version().expect("schema version"), 2);
         assert!(state
             .runtime
-            .hardware_report()
+            .status_snapshot(&state.db, None)
+            .expect("runtime status")
+            .hardware
             .available_backends
             .contains(&runtime::hardware::BackendKind::Cpu));
 
         let config_state = state.config.lock().expect("config lock");
         assert!(!config_state.recovered);
+    }
+
+    #[test]
+    fn bootstrap_clears_leftover_cache_only_when_no_other_window_is_open() {
+        let temp = TempDir::new().expect("temp dir");
+        let paths = AppPaths::from_root(temp.path().join("videotool"));
+        let leftovers = [
+            paths.cache_dir.join("proxies").join("proxy_old.mp4"),
+            paths.cache_dir.join("jobs").join("old-job").join("audio.wav"),
+        ];
+        let open_window = || AppState::bootstrap(paths.clone()).expect("bootstrap");
+        let create_leftovers = || {
+            for file in &leftovers {
+                std::fs::create_dir_all(file.parent().expect("parent")).expect("create dir");
+                std::fs::write(file, b"old").expect("write leftover");
+            }
+        };
+
+        create_leftovers();
+        let first = open_window();
+        assert!(leftovers.iter().all(|file| !file.exists()));
+
+        create_leftovers();
+        let second = open_window();
+        drop(first);
+        let third = open_window();
+        assert!(leftovers.iter().all(|file| file.exists()));
+
+        drop((second, third));
+        let _fourth = open_window();
+        assert!(leftovers.iter().all(|file| !file.exists()));
     }
 }

@@ -19,11 +19,16 @@ export interface SubtitleStoreState {
   segments: SubtitleSegment[];
   selectedSegmentId: string | null;
   sourcePath: string | null;
+  translated: boolean;
   loading: boolean;
   exporting: boolean;
   lastExportResult: SubtitleExportResult | null;
   error: string | null;
-  setSegments: (segments: SubtitleSegment[], sourcePath?: string | null) => void;
+  setSegments: (
+    segments: SubtitleSegment[],
+    sourcePath?: string | null,
+    translated?: boolean,
+  ) => void;
   importFromDialog: () => Promise<void>;
   importFromPath: (path: string) => Promise<void>;
   exportToDialog: (activeMediaFileName?: string | null) => Promise<void>;
@@ -61,21 +66,39 @@ export function validateSubtitleSegmentText(text: string): string | null {
   return null;
 }
 
+/** 저장하거나 번역할 수 없는 첫 자막의 오류 문구를 반환한다. */
+export function validateSubtitleSegments(
+  segments: readonly SubtitleSegment[],
+): string | null {
+  for (const [i, seg] of segments.entries()) {
+    const problem =
+      seg.endMs <= seg.startMs
+        ? "종료 타임코드는 시작 타임코드보다 커야 합니다."
+        : validateSubtitleSegmentText(seg.text);
+    if (problem) {
+      return `자막 #${i + 1}: ${problem}`;
+    }
+  }
+  return null;
+}
+
 export const useSubtitleStore = create<SubtitleStoreState>()(
   immer((set, get) => ({
     segments: [],
     selectedSegmentId: null,
     sourcePath: null,
+    translated: false,
     loading: false,
     exporting: false,
     lastExportResult: null,
     error: null,
 
-    setSegments: (segments, sourcePath = null) =>
+    setSegments: (segments, sourcePath = null, translated = false) =>
       set((state) => {
         state.segments = segments.map((seg) => ({ ...seg }));
         state.selectedSegmentId = segments[0]?.id ?? null;
         state.sourcePath = sourcePath;
+        state.translated = translated;
         state.lastExportResult = null;
         state.error = null;
       }),
@@ -127,6 +150,7 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
           state.segments = doc.segments;
           state.selectedSegmentId = doc.segments[0]?.id ?? null;
           state.sourcePath = doc.sourcePath ?? path;
+          state.translated = false;
         });
       } catch (err) {
         set((state) => {
@@ -148,7 +172,7 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
         return;
       }
 
-      const { segments, sourcePath } = get();
+      const { segments, sourcePath, translated } = get();
       if (segments.length === 0) {
         set((state) => {
           state.error = "저장할 자막 세그먼트가 없습니다.";
@@ -156,21 +180,12 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
         return;
       }
 
-      for (let i = 0; i < segments.length; i += 1) {
-        const seg = segments[i];
-        if (seg.endMs <= seg.startMs) {
-          set((state) => {
-            state.error = `자막 #${i + 1}: 종료 타임코드는 시작 타임코드보다 커야 합니다.`;
-          });
-          return;
-        }
-        const textErr = validateSubtitleSegmentText(seg.text);
-        if (textErr) {
-          set((state) => {
-            state.error = `자막 #${i + 1}: ${textErr}`;
-          });
-          return;
-        }
+      const problem = validateSubtitleSegments(segments);
+      if (problem) {
+        set((state) => {
+          state.error = problem;
+        });
+        return;
       }
 
       set((state) => {
@@ -183,6 +198,7 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
         const defaultName = suggestSubtitleExportFileName(
           sourcePath,
           activeMediaFileName,
+          translated,
         );
         targetPath = await pickSubtitleSaveFile(defaultName);
       } catch (err) {
@@ -281,6 +297,7 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
         state.segments = [];
         state.selectedSegmentId = null;
         state.sourcePath = null;
+        state.translated = false;
         state.loading = false;
         state.exporting = false;
         state.lastExportResult = null;

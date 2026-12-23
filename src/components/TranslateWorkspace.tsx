@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { subscribeWindowFileDrop } from "../services/media";
-import { extractFileName, isSubtitleFilePath } from "../services/subtitle";
+import { isSubtitleFilePath } from "../services/subtitle";
 import { useAppStore } from "../stores/appStore";
 import { useJobStore } from "../stores/jobStore";
 import { useSttStore } from "../stores/sttStore";
@@ -20,18 +20,6 @@ function formatBackendName(backend: BackendKind): string {
     case "cpu":
       return "CPU";
   }
-}
-
-function suggestTranslatedFileName(
-  sourcePath: string | null | undefined,
-): string | null {
-  if (!sourcePath) {
-    return null;
-  }
-  const baseName = extractFileName(sourcePath);
-  const dot = baseName.lastIndexOf(".");
-  const stem = dot > 0 ? baseName.slice(0, dot) : baseName;
-  return `${stem}_ko.srt`;
 }
 
 export function TranslateWorkspace() {
@@ -107,13 +95,6 @@ export function TranslateWorkspace() {
       unlistenDrop?.();
     };
   }, [loadExternalSubtitleFromPath]);
-
-  const activeExportBase = suggestTranslatedFileName(
-    lastResult?.sourcePath ??
-      (inputSource === "external_file"
-        ? externalFilePath
-        : (sttLastResult?.mediaPath ?? editorSourcePath)),
-  );
 
   return (
     <section
@@ -376,7 +357,7 @@ export function TranslateWorkspace() {
         </div>
       </div>
 
-      <SubtitlePanel activeMediaFileName={activeExportBase} />
+      <SubtitlePanel />
     </section>
   );
 }

@@ -238,17 +238,17 @@ pub fn evaluate_hardware(probe: HardwareProbeData) -> HardwareReport {
                         .to_string()
                 });
             }
-            if has_amd && probe.drivers.rocm_available {
-                available_backends.push(BackendKind::Rocm);
-                selection_reason.get_or_insert_with(|| {
-                    "AMD GPU와 ROCm(/dev/kfd, libamdhip64.so)이 감지되어 ROCm 백엔드를 권장합니다."
-                        .to_string()
-                });
-            }
             if has_supported_gpu && probe.drivers.vulkan_available {
                 available_backends.push(BackendKind::Vulkan);
                 selection_reason.get_or_insert_with(|| {
                     "지원 GPU와 Vulkan 런타임(libvulkan.so.1)이 감지되어 Vulkan 백엔드를 권장합니다."
+                        .to_string()
+                });
+            }
+            if has_amd && probe.drivers.rocm_available {
+                available_backends.push(BackendKind::Rocm);
+                selection_reason.get_or_insert_with(|| {
+                    "AMD GPU와 ROCm(/dev/kfd, libamdhip64.so)이 감지되어 ROCm 백엔드를 권장합니다."
                         .to_string()
                 });
             }
@@ -564,7 +564,7 @@ mod tests {
     }
 
     #[test]
-    fn linux_prefers_rocm_for_amd_gpu_when_available() {
+    fn linux_prefers_vulkan_for_amd_gpu() {
         let report = evaluate_hardware(HardwareProbeData {
             os: TargetOs::Linux,
             arch: TargetArch::X86_64,
@@ -584,10 +584,10 @@ mod tests {
             },
         });
 
-        assert_eq!(report.recommended_backend, BackendKind::Rocm);
+        assert_eq!(report.recommended_backend, BackendKind::Vulkan);
         assert_eq!(
             report.available_backends,
-            vec![BackendKind::Rocm, BackendKind::Vulkan, BackendKind::Cpu]
+            vec![BackendKind::Vulkan, BackendKind::Rocm, BackendKind::Cpu]
         );
     }
 

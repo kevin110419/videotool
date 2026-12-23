@@ -9,6 +9,7 @@ import type {
   EnsureFfmpegResult,
   ExportCompletedEvent,
   ExportCutClip,
+  ExportMode,
   ExportRequest,
   FfmpegStatus,
   LoadMediaResult,
@@ -123,9 +124,11 @@ export function prepareMediaProxy(
 
 export function checkExportCompatibility(
   clips: ExportCutClip[],
+  mode: ExportMode,
 ): Promise<CompatibilityReport> {
   return invokeIpc<CompatibilityReport>("check_export_compatibility", {
     clips,
+    mode,
   });
 }
 

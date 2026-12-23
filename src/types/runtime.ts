@@ -1,5 +1,3 @@
-import type { JobSnapshot } from "./jobs";
-
 export type TargetOs = "windows" | "linux" | "other";
 export type TargetArch = "x86_64" | "aarch64" | "other";
 export type BackendKind = "cuda" | "vulkan" | "rocm" | "cpu";
@@ -81,18 +79,4 @@ export interface RuntimeStatusSnapshot {
   installedAssets: InstalledAsset[];
   lastFallback?: FallbackEvent;
   manifestSource: string;
-}
-
-export interface PrepareAssetResponse {
-  alreadyInstalled: boolean;
-  installedAsset?: InstalledAsset;
-  job?: JobSnapshot;
-}
-
-export interface BackendHealthReport {
-  requestedBackend: BackendKind;
-  activeBackend: BackendKind;
-  fellBackToCpu: boolean;
-  fallbackEvent?: FallbackEvent;
-  statusMessage: string;
 }

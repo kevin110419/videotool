@@ -1,5 +1,5 @@
 use std::env;
-use std::fs;
+use std::fs::{self, File};
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -79,6 +79,25 @@ impl AppPaths {
             })?;
         }
         Ok(())
+    }
+
+    /// 다른 창이 없으면 이전 실행에서 남은 미리보기 변환 파일과 작업 임시 폴더를 비운다.
+    /// 반환한 파일은 앱이 실행되는 동안 쥐고 있어야 한다. 그동안 새로 켠 창은 캐시를 비우지 않는다.
+    pub fn lock_and_clear_cache(&self) -> Option<File> {
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.cache_dir.join("in-use.lock"))
+            .ok()?;
+        if lock.try_lock().is_ok() {
+            for leftover in ["proxies", "jobs"] {
+                let _ = fs::remove_dir_all(self.cache_dir.join(leftover));
+            }
+            lock.unlock().ok()?;
+        }
+        lock.lock_shared().ok()?;
+        Some(lock)
     }
 }
 

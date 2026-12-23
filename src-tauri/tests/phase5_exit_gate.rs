@@ -3,7 +3,6 @@ use flate2::Compression;
 use std::fs;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -11,9 +10,6 @@ use videotool_lib::db::Database;
 use videotool_lib::jobs::{JobError, JobEventSink, JobKind, JobRunner, JobSnapshot, JobStatus};
 use videotool_lib::paths::AppPaths;
 use videotool_lib::runtime::downloader::{ensure_asset_installed, sha256_hex, EnsureAssetOutcome};
-use videotool_lib::runtime::fallback::{
-    evaluate_backend_health, probe_sidecar_binary, BackendFailureKind,
-};
 use videotool_lib::runtime::hardware::{
     evaluate_hardware, BackendKind, CpuInfo, DriverCapabilities, HardwareProbeData, TargetArch,
     TargetOs,
@@ -359,8 +355,8 @@ async fn exit_gate_rejects_zip_slip_path_traversal_archives() {
     assert!(list_installed_assets(&db).expect("list").is_empty());
 }
 
-#[tokio::test]
-async fn exit_gate_hardware_selection_and_gpu_to_cpu_automatic_fallback() {
+#[test]
+fn exit_gate_hardware_selection_uses_cpu_without_a_gpu() {
     let linux_cpu_only = evaluate_hardware(HardwareProbeData {
         os: TargetOs::Linux,
         arch: TargetArch::X86_64,
@@ -375,25 +371,4 @@ async fn exit_gate_hardware_selection_and_gpu_to_cpu_automatic_fallback() {
         drivers: DriverCapabilities::default(),
     });
     assert_eq!(linux_cpu_only.recommended_backend, BackendKind::Cpu);
-
-    // GPU 미지원 환경에서 CUDA 요청 시 크래시 없이 CPU로 자동 폴백
-    let report = evaluate_backend_health(&linux_cpu_only, BackendKind::Cuda, None)
-        .expect("fallback on unsupported gpu");
-    assert!(report.fell_back_to_cpu);
-    assert_eq!(report.active_backend, BackendKind::Cpu);
-    let event = report.fallback_event.expect("fallback event");
-    assert_eq!(event.failure_kind, BackendFailureKind::DriverIncompatible);
-    assert!(event.user_message.contains("CPU"));
-
-    // 존재하지 않는 사이드카 바이너리 프로빙 시 RuntimeMissing으로 분류됨
-    let missing_probe = probe_sidecar_binary(
-        std::path::Path::new("nonexistent-whisper-binary-for-test"),
-        &["--help"],
-        Duration::from_secs(2),
-    )
-    .await;
-    assert!(matches!(
-        missing_probe,
-        Err((BackendFailureKind::RuntimeMissing, _))
-    ));
 }

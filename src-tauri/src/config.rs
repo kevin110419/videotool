@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use toml::Value;
@@ -201,10 +202,21 @@ pub fn load_or_init_config(path: &Path) -> Result<ConfigLoadResult, ConfigError>
         });
     }
 
-    let raw = fs::read_to_string(path).map_err(|source| ConfigError::Read {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == ErrorKind::InvalidData => {
+            return recover_corrupted_file(
+                path,
+                "설정 파일이 UTF-8 인코딩이 아니어서 기본값으로 복구했습니다.".to_string(),
+            );
+        }
+        Err(source) => {
+            return Err(ConfigError::Read {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
 
     match toml::from_str::<Value>(&raw) {
         Ok(Value::Table(root)) => {
@@ -644,6 +656,21 @@ entropy_threshold = 2.8
         let reloaded = load_or_init_config(&path).expect("reload after recovery");
         assert!(!reloaded.recovered);
         assert_eq!(reloaded.config, AppConfig::default());
+    }
+
+    #[test]
+    fn recovers_config_saved_in_a_non_utf8_encoding() {
+        let temp = TempDir::new().expect("temp dir");
+        let path = temp.path().join("config.toml");
+        // 메모장에서 ANSI(CP949)로 저장한 "# 설정"
+        let ansi = b"# \xBC\xB3\xC1\xA4\nschema_version = 1\n";
+        fs::write(&path, ansi).expect("write ANSI config");
+
+        let result = load_or_init_config(&path).expect("recover ANSI config");
+        assert!(result.recovered);
+        assert_eq!(result.config, AppConfig::default());
+        let backup = result.backup_path.expect("backup path");
+        assert_eq!(fs::read(backup).expect("read backup"), ansi);
     }
 
     #[test]

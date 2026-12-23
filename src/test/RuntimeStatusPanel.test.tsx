@@ -198,4 +198,22 @@ describe("RuntimeStatusPanel", () => {
       "Vulkan (GPU) 드라이버가 현재 런타임과 호환되지 않아 CPU 백엔드로 자동 전환했습니다.",
     );
   });
+
+  it.each([
+    { failureKind: "runtime_missing" as const, activeBackend: "cuda" },
+    { failureKind: "vram_oom" as const, activeBackend: "cpu" },
+  ])(
+    "shows $activeBackend as the active backend after $failureKind",
+    ({ failureKind, activeBackend }) => {
+      useRuntimeStore.setState({ status: BASE_STATUS });
+      useRuntimeStore.getState().applyFallbackEvent({
+        fromBackend: "cuda",
+        toBackend: "cpu",
+        failureKind,
+        userMessage: "",
+        technicalDetail: "",
+      });
+      expect(useRuntimeStore.getState().status?.activeBackend).toBe(activeBackend);
+    },
+  );
 });

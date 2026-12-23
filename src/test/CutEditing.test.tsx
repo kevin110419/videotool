@@ -237,7 +237,7 @@ describe("Phase 3 Cut Editing and Export", () => {
           actual: "1280x720",
         },
       ],
-      summary: "스트림 형식 불일치 항목 2건이 감지되었습니다.",
+      summary: "무손실로 저장할 수 없는 항목 2건이 감지되었습니다.",
     };
 
     openDialogMock.mockResolvedValue("C:\\exports");
@@ -273,7 +273,7 @@ describe("Phase 3 Cut Editing and Export", () => {
 
     // 불일치 확인 대화상자가 표시되고, 아직 start_export_job은 호출되지 않아야 한다.
     expect(
-      await screen.findByText(/스트림 형식 불일치 감지/),
+      await screen.findByText(/무손실 저장 불가/),
     ).toBeInTheDocument();
     expect(screen.getByText(/H\.264 \(libx264, CRF 21, fast, yuv420p\)/)).toBeInTheDocument();
     expect(screen.getByText(/Opus 96k/)).toBeInTheDocument();
@@ -283,7 +283,7 @@ describe("Phase 3 Cut Editing and Export", () => {
 
     // 승인 클릭 시 allowReencode: true로 start_export_job 호출
     await user.click(
-      screen.getByRole("button", { name: "정밀 재인코딩으로 병합" }),
+      screen.getByRole("button", { name: "정밀 재인코딩으로 저장" }),
     );
 
     await waitFor(() => {
@@ -317,7 +317,7 @@ describe("Phase 3 Cut Editing and Export", () => {
     expect(screen.getByText("C:\\exports\\intro_merged.mkv")).toBeInTheDocument();
   });
 
-  it("starts individual cut lossless export directly without compatibility dialog", async () => {
+  it("starts individual cut lossless export without a dialog when every clip can be copied", async () => {
     const user = userEvent.setup();
     openDialogMock.mockResolvedValue("C:\\exports");
     invokeMock.mockImplementation(async (cmd: string) => {
@@ -326,6 +326,9 @@ describe("Phase 3 Cut Editing and Export", () => {
       }
       if (cmd === "check_ffmpeg_status") {
         return { ok: true, data: { available: true } };
+      }
+      if (cmd === "check_export_compatibility") {
+        return { ok: true, data: { compatible: true, mismatches: [], summary: "" } };
       }
       if (cmd === "start_export_job") {
         return {
@@ -358,8 +361,61 @@ describe("Phase 3 Cut Editing and Export", () => {
         }),
       );
     });
+    expect(screen.queryByText(/무손실 저장 불가/)).not.toBeInTheDocument();
+  });
+
+  it("asks before re-encoding individual cuts that do not start on a keyframe", async () => {
+    const user = userEvent.setup();
+    openDialogMock.mockResolvedValue("C:\\exports");
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "list_media_items") {
+        return { ok: true, data: [CLIP_A, CLIP_B] };
+      }
+      if (cmd === "check_ffmpeg_status") {
+        return { ok: true, data: { available: true } };
+      }
+      if (cmd === "check_export_compatibility") {
+        return {
+          ok: true,
+          data: {
+            compatible: false,
+            mismatches: [
+              {
+                field: "시작 지점",
+                clipIndex: 1,
+                fileName: "main.mkv",
+                expected: "다음 키프레임 00:00:04.000",
+                actual: "00:00:03.100",
+              },
+            ],
+            summary: "무손실로 저장할 수 없는 항목 1건이 감지되었습니다.",
+          },
+        };
+      }
+      return { ok: true, data: null };
+    });
+
+    render(<EditWorkspace />);
+    await user.click(screen.getByRole("button", { name: "개별 컷 저장" }));
+
+    expect(await screen.findByText(/다음 키프레임 00:00:04\.000/)).toBeInTheDocument();
     expect(
-      invokeMock.mock.calls.some(([cmd]) => cmd === "check_export_compatibility"),
+      invokeMock.mock.calls.some(([cmd]) => cmd === "start_export_job"),
     ).toBe(false);
+
+    await user.click(
+      screen.getByRole("button", { name: "정밀 재인코딩으로 저장" }),
+    );
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        "start_export_job",
+        expect.objectContaining({
+          request: expect.objectContaining({
+            mode: "individual_cuts",
+            allowReencode: true,
+          }),
+        }),
+      );
+    });
   });
 });

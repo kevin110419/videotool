@@ -5,6 +5,7 @@ import type {
   SubtitleExportResult,
   SubtitleSegment,
 } from "../types/subtitle";
+import { splitFileNameExtension } from "../utils/timecode";
 
 export const SUBTITLE_FILE_EXTENSIONS = ["srt"];
 
@@ -20,23 +21,15 @@ export function extractFileName(filePath: string): string {
 
 export function suggestSubtitleExportFileName(
   sourcePath: string | null,
-  activeMediaFileName?: string | null,
+  activeMediaFileName: string | null,
+  translated: boolean,
 ): string {
-  if (sourcePath) {
-    const fileName = extractFileName(sourcePath);
-    const stem = fileName.replace(/\.srt$/i, "");
-    if (stem) {
-      return `${stem}_edited.srt`;
-    }
+  const fileName = sourcePath ? extractFileName(sourcePath) : activeMediaFileName;
+  if (!fileName) {
+    return "subtitles.srt";
   }
-  if (activeMediaFileName) {
-    const dotIdx = activeMediaFileName.lastIndexOf(".");
-    const stem = dotIdx > 0 ? activeMediaFileName.slice(0, dotIdx) : activeMediaFileName;
-    if (stem) {
-      return `${stem}.srt`;
-    }
-  }
-  return "subtitles.srt";
+  const suffix = translated ? "_ko" : isSubtitleFilePath(fileName) ? "_edited" : "";
+  return `${splitFileNameExtension(fileName).stem}${suffix}.srt`;
 }
 
 export async function pickSubtitleOpenFile(): Promise<string | null> {

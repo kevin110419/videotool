@@ -472,36 +472,41 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<(), RuntimeErr
             .into_owned();
         validate_relative_path(&entry_path)?;
 
-        let entry_type = entry.header().entry_type();
-        if entry_type.is_symlink() || entry_type.is_hard_link() {
-            // 리눅스 공유 라이브러리(.so -> .so.1.31.1)의 안전한 동일 디렉터리 상대 심볼릭 링크만 건너뛰고,
-            // 상위 디렉터리 탈출(..)이나 절대 경로 링크는 보안 오류로 차단한다.
-            let link_target = entry
-                .link_name()
-                .map_err(|err| RuntimeError::Archive(format!("tar.gz 링크 대상 읽기 실패: {err}")))?;
-            match link_target.as_deref() {
-                Some(target) if validate_relative_path(target).is_ok() => continue,
-                _ => {
-                    return Err(RuntimeError::UnsafeArchivePath(
-                        entry_path.to_string_lossy().into_owned(),
-                    ));
-                }
-            }
-        }
-
         let out_path = dest_dir.join(&entry_path);
+        let entry_type = entry.header().entry_type();
         if entry_type.is_dir() {
             fs::create_dir_all(&out_path).map_err(|source| RuntimeError::Io {
                 path: out_path,
                 source,
             })?;
-        } else if entry_type.is_file() {
-            if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent).map_err(|source| RuntimeError::Io {
-                    path: parent.to_path_buf(),
-                    source,
+            continue;
+        }
+
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|source| RuntimeError::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+        if entry_type.is_symlink() || entry_type.is_hard_link() {
+            // 상위 디렉터리 탈출(..)이나 절대 경로 링크는 보안 오류로 차단한다.
+            let link_target = entry
+                .link_name()
+                .map_err(|err| RuntimeError::Archive(format!("tar.gz 링크 대상 읽기 실패: {err}")))?
+                .filter(|target| validate_relative_path(target).is_ok())
+                .ok_or_else(|| {
+                    RuntimeError::UnsafeArchivePath(entry_path.to_string_lossy().into_owned())
                 })?;
-            }
+            let linked = if entry_type.is_hard_link() {
+                fs::hard_link(dest_dir.join(&link_target), &out_path)
+            } else {
+                create_symlink(&link_target, &out_path)
+            };
+            linked.map_err(|source| RuntimeError::Io {
+                path: out_path,
+                source,
+            })?;
+        } else if entry_type.is_file() {
             let mut out_file = File::create(&out_path).map_err(|source| RuntimeError::Io {
                 path: out_path.clone(),
                 source,
@@ -518,6 +523,18 @@ fn extract_tar_gz(archive_path: &Path, dest_dir: &Path) -> Result<(), RuntimeErr
             }
         }
     }
+    Ok(())
+}
+
+/// Linux 실행 파일은 `libllama.so.0` 같은 링크 이름으로 공유 라이브러리를 찾으므로 링크도 풀어야 한다.
+#[cfg(unix)]
+fn create_symlink(target: &Path, link: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Windows용 자산은 심볼릭 링크를 쓰지 않으며, 링크를 만들려면 관리자 권한이 필요하므로 건너뛴다.
+#[cfg(not(unix))]
+fn create_symlink(_target: &Path, _link: &Path) -> io::Result<()> {
     Ok(())
 }
 
@@ -615,6 +632,58 @@ mod tests {
             zip_writer.finish().expect("finish zip");
         }
         cursor.into_inner()
+    }
+
+    fn build_tar_gz_with_link(entry_type: tar::EntryType, link: &str, target: &str) -> Vec<u8> {
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o755);
+        builder
+            .append_data(&mut header, "llama/libllama.so.0.1", &b"lib"[..])
+            .expect("append library");
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(entry_type);
+        header.set_size(0);
+        builder
+            .append_link(&mut header, link, target)
+            .expect("append link");
+        builder
+            .into_inner()
+            .and_then(|gz| gz.finish())
+            .expect("finish tar.gz")
+    }
+
+    #[test]
+    fn extracts_library_links_and_rejects_links_that_leave_the_archive() {
+        let temp = TempDir::new().expect("temp dir");
+        let archive = temp.path().join("runtime.tar.gz");
+        let extract = |entry_type, target: &str, dest: &str| {
+            let bytes = build_tar_gz_with_link(entry_type, "llama/libllama.so.0", target);
+            fs::write(&archive, bytes).expect("write archive");
+            let dest = temp.path().join(dest);
+            extract_tar_gz(&archive, &dest).map(|()| dest.join("llama").join("libllama.so.0"))
+        };
+
+        let hard_link = extract(tar::EntryType::Link, "llama/libllama.so.0.1", "hard")
+            .expect("extract hard link");
+        assert_eq!(fs::read(hard_link).expect("read hard link"), b"lib");
+
+        let symlink = extract(tar::EntryType::Symlink, "libllama.so.0.1", "symbolic")
+            .expect("extract symbolic link");
+        if cfg!(unix) {
+            assert_eq!(fs::read(symlink).expect("read symbolic link"), b"lib");
+        }
+
+        for target in ["../../outside", "/etc/passwd"] {
+            assert!(matches!(
+                extract(tar::EntryType::Symlink, target, "unsafe"),
+                Err(RuntimeError::UnsafeArchivePath(_))
+            ));
+        }
     }
 
     async fn spawn_mock_http_server(

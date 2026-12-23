@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
@@ -82,6 +83,7 @@ impl JobEventSink for NoopEventSink {
 struct ActiveJob {
     id: String,
     cancel_token: CancellationToken,
+    resources: Arc<JobResources>,
 }
 
 #[derive(Clone)]
@@ -255,61 +257,6 @@ impl JobContext {
             message: None,
         };
         publish_snapshot(&self.last_snapshot, &self.sink, snapshot);
-    }
-
-    /// 하위 프로세스를 실행하고, 취소 시 프로세스 트리 전체를 종료한 뒤 회수한다.
-    pub async fn run_subprocess(&self, mut command: Command) -> Result<(), JobError> {
-        self.check_cancelled()?;
-
-        command.stdin(Stdio::null());
-        command.stdout(Stdio::null());
-        command.stderr(Stdio::null());
-        configure_command_for_tree_kill(&mut command);
-
-        let mut child = command
-            .spawn()
-            .map_err(|err| JobError::Subprocess(err.to_string()))?;
-        let pid = child.id();
-
-        if let Some(pid) = pid {
-            let mut guard = self
-                .resources
-                .tracked_pids
-                .lock()
-                .expect("tracked_pids poisoned");
-            guard.push(pid);
-        }
-
-        let wait_result = tokio::select! {
-            _ = self.cancel_token.cancelled() => {
-                if let Some(pid) = pid {
-                    let _ = terminate_process_tree(pid);
-                }
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                Err(JobError::Cancelled)
-            }
-            status = child.wait() => {
-                match status {
-                    Ok(exit) if exit.success() => Ok(()),
-                    Ok(exit) => Err(JobError::Subprocess(format!(
-                        "하위 프로세스가 오류 코드로 종료되었습니다: {exit}"
-                    ))),
-                    Err(err) => Err(JobError::Subprocess(err.to_string())),
-                }
-            }
-        };
-
-        if let Some(pid) = pid {
-            let mut guard = self
-                .resources
-                .tracked_pids
-                .lock()
-                .expect("tracked_pids poisoned");
-            guard.retain(|&tracked| tracked != pid);
-        }
-
-        wait_result
     }
 
     /// 하위 프로세스의 stdout 줄을 실시간 처리하며 실행한다(FFmpeg 진행률 파싱 등).
@@ -598,6 +545,27 @@ impl JobRunner {
         }
     }
 
+    /// 앱이 종료될 때 실행 중인 작업을 취소하고, 하위 프로세스와 임시 파일을 정리한 뒤 반환한다.
+    pub fn shutdown(&self) {
+        let resources = {
+            let guard = self.active_job.lock().expect("active_job poisoned");
+            let Some(active) = guard.as_ref() else {
+                return;
+            };
+            active.cancel_token.cancel();
+            active.resources.clone()
+        };
+
+        // 작업이 스스로 정리할 시간을 준다. 프로세스부터 종료하면 번역 작업이 GPU 오류로 보고 CPU 서버를 새로 띄운다.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline
+            && self.active_job.lock().expect("active_job poisoned").is_some()
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        resources.cleanup_all();
+    }
+
     /// AI 추론 작업이 반드시 순차 실행되도록 전용 비동기 락을 획득한다.
     pub async fn acquire_ai_lock(&self) -> OwnedMutexGuard<()> {
         self.ai_inference_lock.clone().lock_owned().await
@@ -628,6 +596,9 @@ impl JobRunner {
             None
         };
 
+        let temp_dir = self.cache_root.join("jobs").join(&job_id);
+        let resources = Arc::new(JobResources::new(temp_dir));
+
         {
             let mut active = self.active_job.lock().expect("active_job poisoned");
             if let Some(existing) = active.as_ref() {
@@ -638,11 +609,9 @@ impl JobRunner {
             *active = Some(ActiveJob {
                 id: job_id.clone(),
                 cancel_token: cancel_token.clone(),
+                resources: resources.clone(),
             });
         }
-
-        let temp_dir = self.cache_root.join("jobs").join(&job_id);
-        let resources = Arc::new(JobResources::new(temp_dir));
 
         let initial_snapshot = JobSnapshot {
             job_id: job_id.clone(),
@@ -849,7 +818,6 @@ fn build_sleep_subprocess(seconds: u32) -> Command {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::Duration;
     use tempfile::TempDir;
     use tokio::sync::Notify;
 
@@ -1042,6 +1010,54 @@ mod tests {
             !temp.path().join("jobs").join(&final_state.job_id).exists(),
             "작업 전용 임시 디렉터리가 삭제되어야 합니다"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_stops_subprocesses_and_deletes_temp_files_even_if_the_job_ignores_cancel() {
+        for ignores_cancel in [false, true] {
+            let temp = TempDir::new().expect("temp dir");
+            let runner = JobRunner::new(temp.path().to_path_buf());
+            let (pid_tx, pid_rx) = tokio::sync::oneshot::channel();
+
+            runner
+                .start_job(
+                    "종료 정리 검증",
+                    JobKind::AiInference,
+                    Arc::new(NoopEventSink),
+                    move |ctx| {
+                        Box::pin(async move {
+                            ctx.create_temp_file("partial.wav", b"audio-bytes")?;
+                            let mut command = build_sleep_subprocess(30);
+                            configure_command_for_tree_kill(&mut command);
+                            let mut child = command
+                                .spawn()
+                                .map_err(|err| JobError::Subprocess(err.to_string()))?;
+                            let pid = child.id().expect("child pid");
+                            ctx.track_pid(pid);
+                            let _ = pid_tx.send(pid);
+                            tokio::select! {
+                                _ = ctx.cancel_token().cancelled(), if !ignores_cancel => {}
+                                _ = child.wait() => {}
+                            }
+                            Ok(())
+                        })
+                    },
+                )
+                .expect("start job");
+            let pid = pid_rx.await.expect("child started");
+            assert!(is_pid_running(pid));
+
+            runner.shutdown();
+
+            // Linux에서는 종료된 프로세스를 tokio가 회수할 때까지 PID가 잠시 남는다.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while is_pid_running(pid) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(!is_pid_running(pid), "ignores_cancel={ignores_cancel}");
+            let left = fs::read_dir(temp.path().join("jobs")).map_or(0, Iterator::count);
+            assert_eq!(left, 0, "ignores_cancel={ignores_cancel}");
+        }
     }
 
     #[tokio::test]

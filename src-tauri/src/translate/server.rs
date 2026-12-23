@@ -135,8 +135,18 @@ impl LlamaServerGuard {
             #[cfg(target_os = "linux")]
             {
                 let mut ld_paths = vec![bin_dir.to_string_lossy().into_owned()];
-                if let Some(parent) = bin_dir.parent() {
-                    ld_paths.push(parent.to_string_lossy().into_owned());
+                if let Some(install_dir) = bin_dir.parent() {
+                    ld_paths.push(install_dir.to_string_lossy().into_owned());
+                    // 함께 내려받은 CUDA 라이브러리는 실행 파일과 나란한 다른 폴더에 풀린다.
+                    ld_paths.extend(
+                        std::fs::read_dir(install_dir)
+                            .into_iter()
+                            .flatten()
+                            .flatten()
+                            .map(|entry| entry.path())
+                            .filter(|path| path.is_dir())
+                            .map(|path| path.to_string_lossy().into_owned()),
+                    );
                 }
                 if let Ok(existing) = std::env::var("LD_LIBRARY_PATH") {
                     if !existing.is_empty() {

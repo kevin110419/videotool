@@ -120,7 +120,7 @@ pub async fn probe_media_file(ffprobe_bin: &Path, path: &Path) -> Result<ProbedM
     })
 }
 
-/// 비디오 스트림 패킷 헤더만 읽어 키프레임 타임스탬프(초)를 스트리밍 추출한다.
+/// 비디오 스트림 패킷 헤더만 읽어 키프레임 타임스탬프(파일 시작 기준 초)를 스트리밍 추출한다.
 pub async fn probe_keyframes(ffprobe_bin: &Path, path: &Path) -> Result<Vec<f64>, MediaError> {
     if !path.is_file() {
         return Err(MediaError::FileNotFound(
@@ -135,7 +135,7 @@ pub async fn probe_keyframes(ffprobe_bin: &Path, path: &Path) -> Result<Vec<f64>
         "-select_streams",
         "v:0",
         "-show_entries",
-        "packet=pts_time,dts_time,flags",
+        "packet=pts_time,dts_time,flags:format=start_time",
         "-of",
         "compact=p=0",
     ])
@@ -155,6 +155,7 @@ pub async fn probe_keyframes(ffprobe_bin: &Path, path: &Path) -> Result<Vec<f64>
         .ok_or_else(|| MediaError::FfprobeExec("FFprobe stdout을 열 수 없습니다.".to_string()))?;
 
     let mut keyframes = Vec::new();
+    let mut start_time_sec = 0.0;
     let mut lines = BufReader::new(stdout).lines();
     while let Some(line) = lines
         .next_line()
@@ -163,6 +164,8 @@ pub async fn probe_keyframes(ffprobe_bin: &Path, path: &Path) -> Result<Vec<f64>
     {
         if let Some(ts) = parse_keyframe_compact_line(&line) {
             keyframes.push(ts);
+        } else if let Some(raw) = line.trim().strip_prefix("start_time=") {
+            start_time_sec = raw.parse().unwrap_or(0.0);
         }
     }
 
@@ -180,6 +183,10 @@ pub async fn probe_keyframes(ffprobe_bin: &Path, path: &Path) -> Result<Vec<f64>
         }));
     }
 
+    // TS처럼 0초가 아닌 시각에서 시작하는 파일도 컷 시각과 같은 기준으로 맞춘다.
+    for ts in &mut keyframes {
+        *ts = (*ts - start_time_sec).max(0.0);
+    }
     keyframes.sort_by(|a, b| a.total_cmp(b));
     keyframes.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
     Ok(keyframes)
