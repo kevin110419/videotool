@@ -331,7 +331,7 @@ flowchart TD
     - 런타임/모델 다운로드 완료 후 네트워크 차단(오프라인) 상태에서 3개 워크플로우 전체 정상 동작 확인
     - 대용량 영상(10GB급 또는 장시간 녹화본) 로드·스크러빙 시 UI 응답성 확인
     - 연속 작업(STT → 번역) 실행 시 VRAM 순차 회수 및 프로세스·임시 파일 누수 없음 확인
-  - Tauri Bundler 기반 Windows(`NSIS`/`MSI`) 및 Linux(`AppImage`/`.deb`) 설치 패키지 빌드
+  - Tauri Bundler 기반 Windows(`NSIS` user·admin) 및 Linux(`AppImage`/`.deb`) 설치 패키지 빌드
   - 초기 설치 패키지에 대용량 GPU 런타임 및 AI 모델이 포함되지 않았는지 검증
 - **종료점 (End Point)**:
   - Windows/Linux 배포용 최초 릴리즈 패키지가 생성되고 모든 `필수` 기능 및 비기능 요구사항 검증이 통과한 상태

@@ -1321,7 +1321,7 @@ async fn e2e_real_installed_silero_vad_and_whisper_offline_smoke() {
 
 /// Phase 8 패키징 검증:
 /// `tauri.conf.json`에 버전이 중복 기재되지 않았고 번들 설정에 대용량 GPU 런타임·AI 모델이 미포함됨을 검증하고,
-/// 릴리즈 설치 패키지(`.exe`/`.msi`)가 생성된 경우 용량 상한(50 MiB 미만)을 검증한다.
+/// 릴리즈 설치 패키지가 생성된 경우 용량 상한(50 MiB 미만)을 검증한다.
 #[test]
 fn e2e_release_bundle_config_and_artifacts_exclude_heavy_runtimes() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1352,11 +1352,10 @@ fn e2e_release_bundle_config_and_artifacts_exclude_heavy_runtimes() {
     }
 
     // 릴리즈 번들 산출물이 존재하면 대용량 런타임/모델 미포함 용량 상한을 검증한다.
-    // Windows(NSIS/MSI)와 Linux(.deb)는 50 MiB 미만, Linux AppImage(GTK/시스템 라이브러리 일부 포함 가능)는 150 MiB 미만.
+    // Windows(NSIS)와 Linux(.deb)는 50 MiB 미만, Linux AppImage(GTK/시스템 라이브러리 일부 포함 가능)는 150 MiB 미만.
     let bundle_dir = manifest_dir.join("target").join("release").join("bundle");
     for (sub, max_bytes) in [
         ("nsis", 50 * 1024 * 1024u64),
-        ("msi", 50 * 1024 * 1024u64),
         ("deb", 50 * 1024 * 1024u64),
         ("appimage", 150 * 1024 * 1024u64),
     ] {

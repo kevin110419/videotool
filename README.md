@@ -82,7 +82,9 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
 
 ### 설치 패키지 (GitHub Releases)
 
-- **Windows (x64)**: `videotool_<버전>_x64-setup.exe` (NSIS) 또는 `videotool_<버전>_x64_en-US.msi` (MSI)
+- **Windows (x64)**: 아래 두 버전 중 하나만 설치합니다. 다른 버전으로 바꾸려면 설치된 버전을 먼저 제거합니다.
+  - `videotool_<버전>_x64-user-setup.exe`: 관리자 권한 없이 현재 사용자용으로 설치 (기본 경로 `%LOCALAPPDATA%\videotool`)
+  - `videotool_<버전>_x64-admin-setup.exe`: 관리자 권한으로 모든 사용자용으로 설치 (기본 경로 `C:\Program Files\videotool`)
 - **Linux (x64)**: `videotool_<버전>_amd64.deb` (`.deb`) 또는 `videotool_<버전>_amd64.AppImage` (`AppImage`)
 
 ### 로컬 데이터 경로
@@ -105,7 +107,10 @@ pnpm tauri dev
 pnpm test
 cargo test --manifest-path src-tauri/Cargo.toml
 
-# 프로덕션 번들 빌드
+# Windows 설치 파일 빌드 (user·admin)
+pnpm build:windows
+
+# Linux 설치 파일 빌드
 pnpm tauri build
 ```
 

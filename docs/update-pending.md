@@ -1,6 +1,6 @@
 # 업데이트 보류 및 검토 대기 항목 (Update Pending)
 
-기준 시점: `v1.0.1` (Phase 8 완료, Windows `NSIS`/`MSI` 및 Linux `.deb`/`AppImage` 패키징 검증 기준)
+기준 시점: `v1.0.1` (Phase 8 완료, Windows `NSIS` 및 Linux `.deb`/`AppImage` 패키징 검증 기준)
 
 본 문서는 즉시 반영하지 않고 추후 업데이트 또는 사용자 검토 후 반영해야 하는 신버전 의존성·바이너리·매니페스트 항목과, 기능 동작 변경 또는 의존성 교체가 수반되는 버그·빌드 이슈를 기록한다.
 
