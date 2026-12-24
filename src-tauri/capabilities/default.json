@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Default desktop window capability for videotool",
   "windows": ["main"],
-  "permissions": ["core:default", "dialog:allow-open", "dialog:allow-save"]
+  "permissions": ["core:default", "core:window:allow-destroy", "dialog:allow-open", "dialog:allow-save"]
 }

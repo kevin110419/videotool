@@ -5,10 +5,10 @@ use crate::media::{
     downloader, export, ffprobe, proxy, resolve_ffmpeg_tools, FfmpegTools, MediaError,
     MediaMetadata, PlaybackStrategy, ProxyPlan,
 };
+use crate::paths::canonical_local_path;
 use crate::AppState;
 use serde::Serialize;
-use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, State};
@@ -165,10 +165,7 @@ pub async fn load_media_files(
         if trimmed.is_empty() {
             continue;
         }
-        let input_path = PathBuf::from(trimmed);
-        let canonical_path = normalize_local_path(
-            &fs::canonicalize(&input_path).unwrap_or_else(|_| input_path.clone()),
-        );
+        let canonical_path = canonical_local_path(Path::new(trimmed));
 
         match ffprobe::probe_media_file(&tools.ffprobe, &canonical_path).await {
             Ok(probed) => {
@@ -415,20 +412,6 @@ pub async fn start_export_job(
         Ok(handle) => IpcResponse::ok(handle.initial_snapshot),
         Err(err) => map_job_error(err),
     })
-}
-
-fn normalize_local_path(path: &std::path::Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let raw = path.to_string_lossy();
-        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{unc}"));
-        }
-        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-            return PathBuf::from(stripped);
-        }
-    }
-    path.to_path_buf()
 }
 
 fn proxy_ready_notice(plan: ProxyPlan, from_cache: bool) -> String {

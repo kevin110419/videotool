@@ -1,7 +1,9 @@
 use std::env;
 use std::fs::{self, File};
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use thiserror::Error;
+use uuid::Uuid;
 
 const APP_DIR_NAME: &str = "videotool";
 const DATA_DIR_ENV: &str = "VIDEOTOOL_DATA_DIR";
@@ -26,6 +28,7 @@ pub struct AppPaths {
     pub runtimes_dir: PathBuf,
     pub models_dir: PathBuf,
     pub cache_dir: PathBuf,
+    pub autosave_dir: PathBuf,
     pub db_file: PathBuf,
     pub config_file: PathBuf,
 }
@@ -49,6 +52,7 @@ impl AppPaths {
         let runtimes_dir = root.join("runtimes");
         let models_dir = root.join("models");
         let cache_dir = root.join("cache");
+        let autosave_dir = root.join("autosave");
         let db_file = db_dir.join("videotool.sqlite");
         let config_file = config_dir.join("config.toml");
 
@@ -59,6 +63,7 @@ impl AppPaths {
             runtimes_dir,
             models_dir,
             cache_dir,
+            autosave_dir,
             db_file,
             config_file,
         }
@@ -72,6 +77,7 @@ impl AppPaths {
             &self.runtimes_dir,
             &self.models_dir,
             &self.cache_dir,
+            &self.autosave_dir,
         ] {
             fs::create_dir_all(dir).map_err(|source| PathError::CreateDir {
                 path: dir.clone(),
@@ -107,6 +113,37 @@ impl AppPaths {
     }
 }
 
+/// 같은 폴더의 임시 파일에 모두 쓴 뒤 교체한다. 실패하면 기존 파일은 그대로 남는다.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temp_path = path.with_file_name(format!(".{}.tmp", Uuid::new_v4()));
+    let result = File::create(&temp_path)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&temp_path, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
+}
+
+/// 실제 경로로 바꾸고 Windows의 `\\?\` 접두사를 제거한다. 파일이 없으면 받은 경로를 그대로 쓴다.
+pub fn canonical_local_path(path: &Path) -> PathBuf {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        let raw = canonical.to_string_lossy();
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    canonical
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +162,7 @@ mod tests {
         assert!(paths.runtimes_dir.is_dir());
         assert!(paths.models_dir.is_dir());
         assert!(paths.cache_dir.is_dir());
+        assert!(paths.autosave_dir.is_dir());
         assert_eq!(paths.db_file, paths.db_dir.join("videotool.sqlite"));
         assert_eq!(paths.config_file, paths.config_dir.join("config.toml"));
     }

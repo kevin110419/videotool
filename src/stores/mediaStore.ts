@@ -27,10 +27,14 @@ export interface MediaStoreState {
   isPlaying: boolean;
   /** 미리보기 볼륨(0~100) */
   volume: number;
+  playbackRate: number;
+  loopEnabled: boolean;
   loadingFiles: boolean;
   ffmpegAvailable: boolean | null;
   downloadingFfmpeg: boolean;
   pendingLoadPaths: string[];
+  /** 대기 중인 파일을 불러온 뒤 타임라인에 새 컷으로 추가할지 여부 */
+  pendingAddClips: boolean;
   probingKeyframesIds: Record<string, boolean>;
   proxyAttemptStage: Record<string, "initial" | "transcode">;
   error: string | null;
@@ -40,7 +44,7 @@ export interface MediaStoreState {
   handleFfmpegReady: (status: FfmpegStatus) => void;
   retryFfmpegDownload: () => Promise<void>;
   openFileDialog: () => Promise<void>;
-  loadPaths: (paths: string[]) => Promise<void>;
+  loadPaths: (paths: string[], addClips?: boolean) => Promise<void>;
   selectMedia: (mediaId: string) => void;
   removeMedia: (mediaId: string) => Promise<void>;
   applyMediaUpdate: (metadata: MediaMetadata) => void;
@@ -52,6 +56,8 @@ export interface MediaStoreState {
   setCurrentTime: (timeSec: number) => void;
   setIsPlaying: (playing: boolean) => void;
   changeVolume: (delta: number) => void;
+  setPlaybackRate: (rate: number) => void;
+  toggleLoop: () => void;
   stepFrame: (deltaFrames: number) => number;
   clearError: () => void;
 }
@@ -63,10 +69,13 @@ export const useMediaStore = create<MediaStoreState>()(
     currentTime: 0,
     isPlaying: false,
     volume: 100,
+    playbackRate: 1,
+    loopEnabled: false,
     loadingFiles: false,
     ffmpegAvailable: null,
     downloadingFfmpeg: false,
     pendingLoadPaths: [],
+    pendingAddClips: true,
     probingKeyframesIds: {},
     proxyAttemptStage: {},
     error: null,
@@ -101,7 +110,7 @@ export const useMediaStore = create<MediaStoreState>()(
       });
 
       if (queued.length > 0) {
-        void get().loadPaths(queued);
+        void get().loadPaths(queued, get().pendingAddClips);
       }
     },
 
@@ -198,7 +207,7 @@ export const useMediaStore = create<MediaStoreState>()(
       }
     },
 
-    loadPaths: async (paths) => {
+    loadPaths: async (paths, addClips = true) => {
       if (!isTauriRuntime() || paths.length === 0) {
         return;
       }
@@ -238,7 +247,9 @@ export const useMediaStore = create<MediaStoreState>()(
         });
 
         if (result.loaded.length > 0) {
-          useTimelineStore.getState().ensureMediaOnTimeline(result.loaded);
+          useTimelineStore
+            .getState()
+            .ensureMediaOnTimeline(result.loaded, addClips);
         }
 
         for (const item of result.loaded) {
@@ -261,6 +272,7 @@ export const useMediaStore = create<MediaStoreState>()(
             state.loadingFiles = false;
             state.ffmpegAvailable = false;
             state.pendingLoadPaths = [...paths];
+            state.pendingAddClips = addClips;
             state.error = null;
           });
           await get().retryFfmpegDownload();
@@ -413,6 +425,16 @@ export const useMediaStore = create<MediaStoreState>()(
     changeVolume: (delta) =>
       set((state) => {
         state.volume = Math.max(0, Math.min(100, state.volume + delta));
+      }),
+
+    setPlaybackRate: (rate) =>
+      set((state) => {
+        state.playbackRate = rate;
+      }),
+
+    toggleLoop: () =>
+      set((state) => {
+        state.loopEnabled = !state.loopEnabled;
       }),
 
     stepFrame: (deltaFrames) => {

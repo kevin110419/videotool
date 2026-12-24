@@ -58,13 +58,17 @@
    - **현상**: `src-tauri/src/runtime/hardware.rs`의 Windows 드라이버 프로빙은 `amdhip64.dll`과 `amdhip64_6.dll`만 검사하며, 최신 AMD 드라이버에 포함된 `amdhip64_7.dll`은 검사하지 않는다. 또한 AMD Radeon 780M iGPU 환경에서 `amdhip64_6.dll` 존재만으로 `rocm_available=true`가 설정되며, DXGI 열거 결과에 동일 iGPU 어댑터가 중복 표시되는 현상이 확인되었다.
    - **작동 방식 변경 지점**: DXGI 어댑터 중복 제거, ROCm 지원 외장 GPU 필터링, `amdhip64_7.dll` 탐지 추가 시 하드웨어 상태 UI 표시와 가용/권장 백엔드 판별 동작이 달라진다.
 
-3. **Linux `AppImage` 빌드 시 `NO_STRIP=true` 및 `APPIMAGE_EXTRACT_AND_RUN=1` 적용 필요**
-   - **현상**: Ubuntu 26.04(최신 glibc/binutils) 및 WSL2 FUSE 미탑재 환경에서는 `linuxdeploy`의 기본 `strip` 및 FUSE 마운트 호환 이슈로 `NO_STRIP=true APPIMAGE_EXTRACT_AND_RUN=1` 설정이 필요하며, 이로 인해 `AppImage` 패키지 크기가 85.79 MiB로 증가한다(`.deb`는 6.65 MiB).
-   - **작동 방식 변경 지점**: 공식 Linux 배포 빌드 기준 환경을 Ubuntu 22.04/24.04 LTS 컨테이너·CI로 고정할지, `NO_STRIP=true` 빌드를 유지할지에 따라 배포 바이너리의 glibc 최소 요구 버전과 패키지 크기가 달라진다.
+3. **Linux `AppImage` 패키지 크기와 `NO_STRIP=true`**
+   - **현상**: 자동 빌드(`.github/workflows/linux-build.yml`, `ubuntu-24.04`)는 `linuxdeploy`의 `strip` 및 FUSE 마운트 호환 이슈를 피하기 위해 `NO_STRIP=true APPIMAGE_EXTRACT_AND_RUN=1`을 사용한다. 이 설정으로 빌드한 `v1.0.1` 기준 `AppImage` 크기는 85.79 MiB이다(`.deb`는 6.65 MiB).
+   - **작동 방식 변경 지점**: `NO_STRIP=true`를 제거하면 패키지 크기를 줄일 수 있으나, `ubuntu-24.04`에서 `strip`이 정상 동작하는지 자동 빌드로 확인해야 한다.
 
 4. **`whisper.cpp` 미등록 GPU 백엔드(Windows Vulkan/ROCm, Linux CUDA/Vulkan/ROCm)의 CPU 폴백 동작**
    - **현상**: `ggml-org/whisper.cpp` 공식 릴리즈(`b5907`)에 Linux GPU 및 Windows Vulkan/ROCm 프리빌트가 없어 현재 매니페스트는 Windows `cuda`/`cpu`, Linux `cpu`만 제공한다. AMD/Intel GPU(Windows Vulkan) 또는 Linux NVIDIA GPU 환경에서는 STT 실행 시 `AssetNotFound`를 거쳐 CPU 백엔드로 자동 폴백된다.
    - **작동 방식 변경 지점**: 자체 빌드 바이너리를 호스팅하여 매니페스트에 추가할지, 공식 업스트림 바이너리 제공 범위 내에서 CPU 폴백을 유지할지 배포 신뢰 경계 결정이 필요하다.
+
+5. **Linux(WebKitGTK) 영상 미리보기 재생 불가**
+   - **현상**: WebKitGTK의 `<video>`가 커스텀 프로토콜(`media://`) 주소의 영상을 재생하지 못하고 `NotSupportedError`를 반환한다(WSL Ubuntu 26.04에서 확인). 같은 파일을 blob 주소로 바꾸면 재생되므로 코덱이 아닌 스트리밍 방식의 문제이다. 프로젝트 열기·저장, 자동 저장 복구, 실행 취소는 동작한다.
+   - **작동 방식 변경 지점**: Linux에서 로컬 루프백 HTTP 서버로 스트리밍하도록 바꾸면 재생할 수 있으나, 앱이 로컬 포트를 열게 되므로 접근 제한 방식(임의 토큰 등)과 적용 범위 결정이 필요하다.
 
 ### 2.2 의존성 교체가 필요한 경우
 

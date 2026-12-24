@@ -4,6 +4,7 @@ pub mod db;
 pub mod jobs;
 pub mod media;
 pub mod paths;
+pub mod project;
 pub mod runtime;
 pub mod stt;
 pub mod subtitle;
@@ -14,6 +15,7 @@ use db::Database;
 use jobs::JobRunner;
 use media::MediaRegistry;
 use paths::AppPaths;
+use project::AutosaveStore;
 use runtime::RuntimeManager;
 use std::fs::File;
 use std::sync::Mutex;
@@ -26,6 +28,7 @@ pub struct AppState {
     pub job_runner: JobRunner,
     pub media_registry: MediaRegistry,
     pub runtime: RuntimeManager,
+    pub autosave: AutosaveStore,
     cache_lock: Option<File>,
 }
 
@@ -38,6 +41,7 @@ impl AppState {
         let job_runner = JobRunner::new(paths.cache_dir.clone());
         let media_registry = MediaRegistry::new();
         let runtime = RuntimeManager::initialize();
+        let autosave = AutosaveStore::new(paths.autosave_dir.clone());
 
         Ok(Self {
             paths,
@@ -46,6 +50,7 @@ impl AppState {
             job_runner,
             media_registry,
             runtime,
+            autosave,
             cache_lock,
         })
     }
@@ -106,6 +111,13 @@ pub fn run() {
             commands::media::start_export_job,
             commands::subtitle::import_subtitle_file,
             commands::subtitle::export_subtitle_file,
+            commands::project::save_project,
+            commands::project::open_project,
+            commands::project::write_autosave,
+            commands::project::discard_autosave,
+            commands::project::list_autosaves,
+            commands::project::recover_autosave,
+            commands::project::delete_autosave,
             commands::runtime::get_runtime_status,
             commands::runtime::refresh_hardware_detection,
             commands::runtime::dismiss_fallback_notice,

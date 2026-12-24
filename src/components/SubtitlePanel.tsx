@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { extractFileName } from "../services/subtitle";
 import { useMediaStore } from "../stores/mediaStore";
 import {
+  findActiveSubtitles,
   useSubtitleStore,
   validateSubtitleSegmentText,
 } from "../stores/subtitleStore";
@@ -179,7 +180,6 @@ interface SubtitlePanelProps {
 export function SubtitlePanel({
   activeMediaFileName = null,
 }: SubtitlePanelProps) {
-  const currentTime = useMediaStore((s) => s.currentTime);
   const setCurrentTime = useMediaStore((s) => s.setCurrentTime);
 
   const segments = useSubtitleStore((s) => s.segments);
@@ -197,7 +197,12 @@ export function SubtitlePanel({
   const updateSegmentTime = useSubtitleStore((s) => s.updateSegmentTime);
   const clearNotice = useSubtitleStore((s) => s.clearNotice);
 
-  const currentMs = Math.max(0, Math.round(currentTime * 1000));
+  // 재생 중 매 프레임이 아니라 현재 자막이 바뀔 때만 목록을 다시 그린다.
+  const activeIds = useMediaStore((s) =>
+    findActiveSubtitles(segments, s.currentTime)
+      .map((seg) => seg.id)
+      .join("\n"),
+  ).split("\n");
 
   const handleSelectRow = useCallback(
     (segment: SubtitleSegment, forceSeek = false) => {
@@ -298,12 +303,11 @@ export function SubtitlePanel({
       ) : (
         <ol
           aria-label="자막 세그먼트 목록"
-          className="max-h-72 space-y-2 overflow-y-auto pr-1"
+          className="max-h-72 space-y-2 overflow-y-auto pr-1 contain-content"
         >
           {segments.map((segment, index) => {
             const isSelected = segment.id === selectedSegmentId;
-            const isActive =
-              segment.startMs <= currentMs && currentMs < segment.endMs;
+            const isActive = activeIds.includes(segment.id);
             return (
               <SubtitleSegmentRow
                 key={segment.id}
