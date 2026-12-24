@@ -32,12 +32,10 @@ function formatSize(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KiB`;
 }
 
-export function RuntimeStatusPanel() {
-  const status = useRuntimeStore((s) => s.status);
-  const loading = useRuntimeStore((s) => s.loading);
-  const error = useRuntimeStore((s) => s.error);
+/** GPU 실행 실패를 어느 탭에서든 알 수 있도록 설정 탭 밖에 항상 표시한다. */
+export function RuntimeFallbackNotice() {
+  const fallback = useRuntimeStore((s) => s.status?.lastFallback);
   const loadRuntimeStatus = useRuntimeStore((s) => s.loadRuntimeStatus);
-  const refreshHardware = useRuntimeStore((s) => s.refreshHardware);
   const applyFallbackEvent = useRuntimeStore((s) => s.applyFallbackEvent);
   const dismissFallback = useRuntimeStore((s) => s.dismissFallback);
 
@@ -64,7 +62,59 @@ export function RuntimeStatusPanel() {
     };
   }, [applyFallbackEvent, loadRuntimeStatus]);
 
-  const fallback = status?.lastFallback;
+  if (!fallback) {
+    return null;
+  }
+
+  return (
+    <div
+      role="alert"
+      className="rounded-lg border border-amber-700/80 bg-amber-950/40 px-4 py-3 text-xs text-amber-100"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <p className="font-semibold text-amber-200">
+            CPU 백엔드 자동 폴백 적용 ({FAILURE_LABELS[fallback.failureKind]})
+          </p>
+          <p>{fallback.userMessage}</p>
+          <p className="text-amber-200/80">
+            전환 경로: {BACKEND_LABELS[fallback.fromBackend]} →{" "}
+            {BACKEND_LABELS[fallback.toBackend]}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void dismissFallback()}
+          className="min-h-7 shrink-0 rounded border border-amber-700/80 bg-amber-900/40 px-2.5 py-1 text-xs font-medium text-amber-100 hover:bg-amber-900/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
+        >
+          안내 닫기
+        </button>
+      </div>
+      {fallback.technicalDetail && (
+        <details className="mt-2">
+          <summary className="cursor-pointer text-xs text-amber-200/90 hover:text-amber-100">
+            상세 오류 정보 보기
+          </summary>
+          <p className="mt-1.5 break-all rounded bg-zinc-950/70 p-2 font-mono text-[11px] text-amber-100/90">
+            {fallback.technicalDetail}
+          </p>
+        </details>
+      )}
+    </div>
+  );
+}
+
+export function RuntimeStatusPanel() {
+  const status = useRuntimeStore((s) => s.status);
+  const loading = useRuntimeStore((s) => s.loading);
+  const error = useRuntimeStore((s) => s.error);
+  const loadRuntimeStatus = useRuntimeStore((s) => s.loadRuntimeStatus);
+  const refreshHardware = useRuntimeStore((s) => s.refreshHardware);
+
+  useEffect(() => {
+    void loadRuntimeStatus();
+  }, [loadRuntimeStatus]);
+
   const hwGpus = status?.hardware.gpus.filter((gpu) => !gpu.isSoftware) ?? [];
 
   return (
@@ -96,43 +146,6 @@ export function RuntimeStatusPanel() {
           className="mt-4 rounded-lg border border-red-800 bg-red-950/60 px-4 py-3 text-xs text-red-200"
         >
           {error}
-        </div>
-      )}
-
-      {fallback && (
-        <div
-          role="alert"
-          className="mt-4 rounded-lg border border-amber-700/80 bg-amber-950/40 px-4 py-3 text-xs text-amber-100"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1">
-              <p className="font-semibold text-amber-200">
-                CPU 백엔드 자동 폴백 적용 ({FAILURE_LABELS[fallback.failureKind]})
-              </p>
-              <p>{fallback.userMessage}</p>
-              <p className="text-amber-200/80">
-                전환 경로: {BACKEND_LABELS[fallback.fromBackend]} →{" "}
-                {BACKEND_LABELS[fallback.toBackend]}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void dismissFallback()}
-              className="min-h-7 shrink-0 rounded border border-amber-700/80 bg-amber-900/40 px-2.5 py-1 text-xs font-medium text-amber-100 hover:bg-amber-900/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
-            >
-              안내 닫기
-            </button>
-          </div>
-          {fallback.technicalDetail && (
-            <details className="mt-2">
-              <summary className="cursor-pointer text-xs text-amber-200/90 hover:text-amber-100">
-                상세 오류 정보 보기
-              </summary>
-              <p className="mt-1.5 break-all rounded bg-zinc-950/70 p-2 font-mono text-[11px] text-amber-100/90">
-                {fallback.technicalDetail}
-              </p>
-            </details>
-          )}
         </div>
       )}
 

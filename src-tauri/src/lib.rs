@@ -26,7 +26,7 @@ pub struct AppState {
     pub job_runner: JobRunner,
     pub media_registry: MediaRegistry,
     pub runtime: RuntimeManager,
-    _cache_lock: Option<File>,
+    cache_lock: Option<File>,
 }
 
 impl AppState {
@@ -46,8 +46,16 @@ impl AppState {
             job_runner,
             media_registry,
             runtime,
-            _cache_lock: cache_lock,
+            cache_lock,
         })
+    }
+
+    /// 실행 중인 작업을 멈춘 뒤 미리보기 변환 파일과 작업 임시 폴더를 비운다.
+    pub fn shutdown(&self) {
+        self.job_runner.shutdown();
+        if let Some(lock) = &self.cache_lock {
+            self.paths.clear_cache_if_unused(lock);
+        }
     }
 }
 
@@ -108,7 +116,7 @@ pub fn run() {
         .expect("error while building videotool application")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                app.state::<AppState>().job_runner.shutdown();
+                app.state::<AppState>().shutdown();
             }
         });
 }
@@ -168,5 +176,25 @@ mod tests {
         drop((second, third));
         let _fourth = open_window();
         assert!(leftovers.iter().all(|file| !file.exists()));
+    }
+
+    #[test]
+    fn shutdown_deletes_previews_when_the_last_window_closes() {
+        let temp = TempDir::new().expect("temp dir");
+        let paths = AppPaths::from_root(temp.path().join("videotool"));
+        let first = AppState::bootstrap(paths.clone()).expect("bootstrap");
+        let second = AppState::bootstrap(paths.clone()).expect("bootstrap");
+
+        let preview = paths.cache_dir.join("proxies").join("proxy_new.mp4");
+        std::fs::create_dir_all(preview.parent().expect("parent")).expect("create dir");
+        std::fs::write(&preview, b"preview").expect("write preview");
+        // 종료 시점에 WebView가 아직 읽고 있어도 삭제되어야 한다.
+        let _still_streaming = File::open(&preview).expect("open preview");
+
+        first.shutdown();
+        assert!(preview.exists());
+
+        second.shutdown();
+        assert!(!preview.exists());
     }
 }

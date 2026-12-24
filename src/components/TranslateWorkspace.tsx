@@ -104,13 +104,13 @@ export function TranslateWorkspace() {
       onDrop={(e) => {
         e.preventDefault();
       }}
-      className={`flex flex-col gap-5 rounded-xl border bg-zinc-900/60 p-5 transition-colors ${
+      className={`flex flex-1 flex-col gap-3 rounded-xl border bg-zinc-900/60 p-4 transition-colors ${
         isDragOver
           ? "border-blue-500 ring-2 ring-blue-500/40"
           : "border-zinc-800"
       }`}
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-zinc-50">
             로컬 LLM 자막 번역 작업 영역
@@ -120,7 +120,7 @@ export function TranslateWorkspace() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             onClick={() => void pickExternalSubtitleFile()}
@@ -166,7 +166,7 @@ export function TranslateWorkspace() {
         </div>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,3fr)_minmax(280px,2fr)]">
+      <div className="grid shrink-0 grid-cols-[minmax(0,3fr)_minmax(280px,2fr)] gap-4">
         <div className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-950/70 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs font-semibold text-zinc-200">
@@ -357,7 +357,9 @@ export function TranslateWorkspace() {
         </div>
       </div>
 
-      <SubtitlePanel />
+      <div className="flex-[1_0_6rem] overflow-y-auto">
+        <SubtitlePanel />
+      </div>
     </section>
   );
 }

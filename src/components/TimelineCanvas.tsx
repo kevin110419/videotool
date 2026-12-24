@@ -44,6 +44,7 @@ const VIDEO_TRACK_HEIGHT = 38;
 const SUBTITLE_TRACK_TOP = 82;
 const SUBTITLE_TRACK_HEIGHT = 32;
 const HORIZONTAL_PADDING = 12;
+const FINE_SCRUB_RATIO = 0.1;
 
 export function TimelineCanvas({
   durationSec,
@@ -67,6 +68,7 @@ export function TimelineCanvas({
 
   const pendingSeekRef = useRef<number | null>(null);
   const rafSeekRef = useRef<number | null>(null);
+  const scrubRef = useRef({ clientX: 0, timeSec: 0 });
 
   useEffect(() => {
     const el = containerRef.current;
@@ -136,7 +138,7 @@ export function TimelineCanvas({
       const rect = canvas.getBoundingClientRect();
       const trackWidth = Math.max(1, rect.width - HORIZONTAL_PADDING * 2);
       const ratio = (clientX - rect.left - HORIZONTAL_PADDING) / trackWidth;
-      return Math.max(0, Math.min(1, ratio)) * durationSec;
+      return ratio * durationSec;
     },
     [durationSec],
   );
@@ -188,7 +190,7 @@ export function TimelineCanvas({
     }
     e.currentTarget.focus();
 
-    const hitSub = hitTestSubtitle(e.clientX, e.clientY);
+    const hitSub = e.shiftKey ? null : hitTestSubtitle(e.clientX, e.clientY);
     if (hitSub) {
       onSelectSubtitle?.(hitSub.id);
       scheduleSeek(hitSub.startMs / 1000, true);
@@ -203,14 +205,27 @@ export function TimelineCanvas({
       }
     }
     setIsScrubbing(true);
-    scheduleSeek(clientXToTime(e.clientX), true);
+    // Shift를 누른 채 잡으면 재생 위치를 옮기지 않고 그 자리에서 미세 조정을 시작한다.
+    scrubRef.current = {
+      clientX: e.clientX,
+      timeSec: e.shiftKey ? currentTime : clientXToTime(e.clientX),
+    };
+    scheduleSeek(scrubRef.current.timeSec, true);
+  };
+
+  const scrubTo = (e: PointerEvent<HTMLCanvasElement>, immediate: boolean) => {
+    const scrub = scrubRef.current;
+    const movedSec = clientXToTime(e.clientX) - clientXToTime(scrub.clientX);
+    scrub.timeSec += movedSec * (e.shiftKey ? FINE_SCRUB_RATIO : 1);
+    scrub.clientX = e.clientX;
+    scheduleSeek(scrub.timeSec, immediate);
   };
 
   const handlePointerMove = (e: PointerEvent<HTMLCanvasElement>) => {
     if (!isScrubbing || disabled || durationSec <= 0) {
       return;
     }
-    scheduleSeek(clientXToTime(e.clientX), false);
+    scrubTo(e, false);
   };
 
   const handlePointerEnd = (e: PointerEvent<HTMLCanvasElement>) => {
@@ -227,11 +242,19 @@ export function TimelineCanvas({
       }
     }
     setIsScrubbing(false);
-    scheduleSeek(clientXToTime(e.clientX), true);
+    scrubTo(e, true);
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLCanvasElement>) => {
     if (disabled || durationSec <= 0) {
+      return;
+    }
+    // 키프레임이 있으면 Shift 없는 방향키는 플레이어의 키프레임 이동 단축키로 처리한다.
+    if (
+      !e.shiftKey &&
+      keyframeTimestampsSec.length > 0 &&
+      (e.key === "ArrowLeft" || e.key === "ArrowRight")
+    ) {
       return;
     }
 

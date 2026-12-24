@@ -143,10 +143,10 @@ describe("SttWorkspace independent workflow (Phase 6)", () => {
 
     await waitFor(() => {
       expect(
-        screen.getAllByText(
+        screen.getByText(
           "C:\\Users\\test\\AppData\\Local\\videotool\\config\\config.toml",
-        ).length,
-      ).toBeGreaterThanOrEqual(2);
+        ),
+      ).toBeInTheDocument();
     });
 
     // 내장 config.toml의 PRESET-04 VAD/Whisper 파라미터가 안내 영역에 표시된다.

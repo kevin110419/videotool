@@ -2,7 +2,7 @@
 
 @layer base {
   html {
-    scroll-padding-block-end: 6rem;
+    color-scheme: dark;
   }
 }
 
@@ -14,9 +14,9 @@
   .workspace-tab[data-state="active"]::after {
     content: "";
     position: absolute;
-    inset-inline: 0;
-    inset-block-end: 0;
-    border-block-end: 2px solid currentColor;
+    inset-block: 0;
+    inset-inline-start: 0;
+    border-inline-start: 2px solid currentColor;
   }
 
   .job-progress {

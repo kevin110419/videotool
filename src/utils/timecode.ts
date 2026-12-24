@@ -102,6 +102,29 @@ export function computeFrameStepTime(
   return Math.min(safeDuration, Math.max(0, targetSec));
 }
 
+/** 현재 시각의 바로 이전(-1) 또는 다음(1) 키프레임 시각(초)을 찾는다. 없으면 null을 반환한다. */
+export function findAdjacentKeyframe(
+  keyframesSec: number[],
+  currentTime: number,
+  fps: number,
+  direction: number,
+): number | null {
+  const frameDuration = 1 / resolveEffectiveFps(fps);
+  // 현재 화면에 보이는 키프레임이 다시 선택되지 않도록 반 프레임 이내는 제외한다.
+  const target =
+    direction < 0
+      ? keyframesSec
+          .filter((sec) => sec < currentTime - frameDuration / 2)
+          .at(-1)
+      : keyframesSec.find((sec) => sec > currentTime + frameDuration / 2);
+
+  if (target === undefined) {
+    return null;
+  }
+  // computeFrameStepTime과 같은 보정으로 직전 프레임에 걸리지 않게 한다.
+  return target === 0 ? 0 : target + 0.0005 * frameDuration;
+}
+
 const RULER_STEPS_SEC = [
   0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600,
 ] as const;

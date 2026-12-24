@@ -7,12 +7,14 @@ import {
 } from "../services/ipc";
 import type { AppBootstrap, WorkspaceId } from "../types/ipc";
 
+export type TabId = WorkspaceId | "settings";
+
 export interface AppStoreState {
-  activeWorkspace: WorkspaceId;
+  activeWorkspace: TabId;
   bootstrap: AppBootstrap | null;
   loading: boolean;
   error: string | null;
-  setActiveWorkspace: (workspace: WorkspaceId) => void;
+  setActiveWorkspace: (workspace: TabId) => void;
   loadBootstrap: () => Promise<void>;
   reloadConfig: () => Promise<void>;
 }

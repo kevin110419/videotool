@@ -90,14 +90,20 @@ impl AppPaths {
             .write(true)
             .open(self.cache_dir.join("in-use.lock"))
             .ok()?;
+        self.clear_cache_if_unused(&lock);
+        lock.lock_shared().ok()?;
+        Some(lock)
+    }
+
+    /// 이 창의 잠금을 풀고, 다른 창이 없으면 미리보기 변환 파일과 작업 임시 폴더를 비운다.
+    pub fn clear_cache_if_unused(&self, lock: &File) {
+        let _ = lock.unlock();
         if lock.try_lock().is_ok() {
             for leftover in ["proxies", "jobs"] {
                 let _ = fs::remove_dir_all(self.cache_dir.join(leftover));
             }
-            lock.unlock().ok()?;
+            let _ = lock.unlock();
         }
-        lock.lock_shared().ok()?;
-        Some(lock)
     }
 }
 

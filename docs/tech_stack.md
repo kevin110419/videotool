@@ -189,7 +189,7 @@ videotool/
 │   ├── whisper/                # GGML Whisper 모델 파일
 │   ├── llm/                    # GGUF 로컬 LLM 모델 파일
 │   └── vision/                 # YuNet, 경량 분류기, Silero VAD ONNX 모델
-└── cache/                      # 썸네일 스트립, 오디오 파형, 미리보기 변환 파일·임시 작업 파일(앱 시작 시 비움)
+└── cache/                      # 썸네일 스트립, 오디오 파형, 미리보기 변환 파일·임시 작업 파일(앱 종료 시 비우고, 비정상 종료 후에는 다음 시작 시 비움)
 ```
 
 ---

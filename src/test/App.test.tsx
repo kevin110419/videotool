@@ -5,6 +5,7 @@ import App from "../App";
 import { useAppStore } from "../stores/appStore";
 import { useJobStore } from "../stores/jobStore";
 import { useRuntimeStore } from "../stores/runtimeStore";
+import type { RuntimeStatusSnapshot } from "../types/runtime";
 
 const invokeMock = vi.fn();
 
@@ -45,7 +46,7 @@ describe("WorkspaceShell and IPC integration", () => {
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   });
 
-  it("switches between edit, stt, and translate workspaces without error", async () => {
+  it("switches between edit, stt, translate, and settings tabs without error", async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -67,9 +68,29 @@ describe("WorkspaceShell and IPC integration", () => {
     expect(
       screen.getByRole("heading", { name: "동영상 편집 작업 영역" }),
     ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "로컬 환경 및 내장 설정 상태" }),
+    ).not.toBeInTheDocument();
+
+    // 사이드바를 접어도 아이콘으로 탭을 바꿀 수 있다.
+    await user.click(screen.getByRole("button", { name: "메뉴 접기" }));
+    expect(screen.getByRole("button", { name: "메뉴 펼치기" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    await user.click(screen.getByRole("tab", { name: "설정" }));
+    expect(
+      screen.getByRole("heading", { name: "로컬 환경 및 내장 설정 상태" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", {
+        name: "하드웨어 가속 백엔드 및 온디맨드 자산 상태",
+      }),
+    ).toBeInTheDocument();
   });
 
   it("renders bootstrap paths and config recovery notice from Tauri IPC", async () => {
+    const user = userEvent.setup();
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     invokeMock.mockImplementation((command: string) => {
       if (command === "get_app_bootstrap") {
@@ -119,15 +140,38 @@ describe("WorkspaceShell and IPC integration", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("C:\\Users\\test\\AppData\\Local\\videotool"),
+        screen.getByRole("heading", { name: "STT 자동 자막 생성 작업 영역" }),
       ).toBeInTheDocument();
     });
-
-    expect(
-      screen.getByRole("heading", { name: "STT 자동 자막 생성 작업 영역" }),
-    ).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(
       "vad.threshold 값이 허용 범위를 벗어나 복구했습니다.",
+    );
+
+    await user.click(screen.getByRole("tab", { name: "설정" }));
+    expect(
+      screen.getByText("C:\\Users\\test\\AppData\\Local\\videotool"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the CPU fallback notice outside the settings tab", () => {
+    useRuntimeStore.setState({
+      status: {
+        lastFallback: {
+          fromBackend: "cuda",
+          toBackend: "cpu",
+          failureKind: "vram_oom",
+          userMessage: "CPU 백엔드로 자동 전환했습니다.",
+          technicalDetail: "",
+        },
+      } as RuntimeStatusSnapshot,
+    });
+    render(<App />);
+
+    expect(
+      screen.getByRole("heading", { name: "동영상 편집 작업 영역" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "CPU 백엔드로 자동 전환했습니다.",
     );
   });
 
