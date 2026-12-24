@@ -1,5 +1,6 @@
 pub mod jobs;
 pub mod media;
+pub mod project;
 pub mod runtime;
 pub mod stt;
 pub mod subtitle;

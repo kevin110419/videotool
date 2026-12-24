@@ -19,6 +19,9 @@ import {
   resolveEffectiveFps,
 } from "../utils/timecode";
 import { TimelineCanvas } from "./TimelineCanvas";
+import { isModalDialogOpen } from "./useModalDialog";
+
+const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 
 interface VideoPlayerProps {
   media: MediaMetadata | null;
@@ -38,10 +41,14 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
   const currentTime = useMediaStore((s) => s.currentTime);
   const isPlaying = useMediaStore((s) => s.isPlaying);
   const volume = useMediaStore((s) => s.volume);
+  const playbackRate = useMediaStore((s) => s.playbackRate);
+  const loopEnabled = useMediaStore((s) => s.loopEnabled);
   const proxyAttemptStage = useMediaStore((s) => s.proxyAttemptStage);
   const setCurrentTime = useMediaStore((s) => s.setCurrentTime);
   const setIsPlaying = useMediaStore((s) => s.setIsPlaying);
   const changeVolume = useMediaStore((s) => s.changeVolume);
+  const setPlaybackRate = useMediaStore((s) => s.setPlaybackRate);
+  const toggleLoop = useMediaStore((s) => s.toggleLoop);
   const stepFrame = useMediaStore((s) => s.stepFrame);
   const requestProxy = useMediaStore((s) => s.requestProxy);
   const job = useJobStore((s) => s.job);
@@ -100,6 +107,16 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
   );
   const isJobRunning = job?.status === "running";
 
+  // 반복 구간: In/Out 지정 구간, 선택한 컷, 영상 전체 순으로 정한다.
+  const selectedOverlay = clipOverlays.find((clip) => clip.selected);
+  const hasMarks = activeMarkIn !== null || activeMarkOut !== null;
+  const loopStartSec = hasMarks
+    ? (activeMarkIn ?? 0)
+    : (selectedOverlay?.startSec ?? 0);
+  const loopEndSec = hasMarks
+    ? (activeMarkOut ?? durationSec)
+    : (selectedOverlay?.endSec ?? durationSec);
+
   useEffect(() => {
     setDecodeError(null);
   }, [media?.id, media?.streamKey]);
@@ -109,6 +126,37 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
       videoRef.current.volume = volume / 100;
     }
   }, [streamUrl, volume]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video) {
+      // 새 영상을 읽기 시작하면 playbackRate가 defaultPlaybackRate로 초기화된다.
+      video.defaultPlaybackRate = playbackRate;
+      video.playbackRate = playbackRate;
+    }
+  }, [playbackRate, streamUrl]);
+
+  /** 재생 위치를 상태에 반영하고, 반복 구간의 끝에 닿으면 처음으로 되돌린다. */
+  const syncPlaybackTime = useCallback(
+    (video: HTMLVideoElement, timeSec: number) => {
+      if (loopEnabled && !video.paused) {
+        if (video.seeking) {
+          return;
+        }
+        // 시작 지점으로 이동하면 바로 앞 프레임이 표시될 수 있어 시작 쪽에는 여유를 둔다.
+        if (
+          timeSec >= loopEndSec - 0.5 / effectiveFps ||
+          timeSec < loopStartSec - 0.5
+        ) {
+          video.currentTime = loopStartSec;
+          setCurrentTime(loopStartSec);
+          return;
+        }
+      }
+      setCurrentTime(timeSec);
+    },
+    [effectiveFps, loopEnabled, loopEndSec, loopStartSec, setCurrentTime],
+  );
 
   // 클립 선택 등 외부 상태 변경으로 currentTime이 이동했을 때 <video> 위치를 동기화한다.
   useEffect(() => {
@@ -141,7 +189,8 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         if (cancelled) {
           return;
         }
-        setCurrentTime(
+        syncPlaybackTime(
+          video,
           Number.isFinite(frameMeta.mediaTime)
             ? frameMeta.mediaTime
             : video.currentTime,
@@ -154,7 +203,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         if (cancelled) {
           return;
         }
-        setCurrentTime(video.currentTime);
+        syncPlaybackTime(video, video.currentTime);
         rafHandle = requestAnimationFrame(tick);
       };
       rafHandle = requestAnimationFrame(tick);
@@ -169,7 +218,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         cancelAnimationFrame(rafHandle);
       }
     };
-  }, [isPlaying, setCurrentTime]);
+  }, [isPlaying, syncPlaybackTime]);
 
   const seekTo = useCallback(
     (targetSec: number) => {
@@ -284,7 +333,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         e.ctrlKey ||
         e.metaKey ||
         e.altKey ||
-        useTimelineStore.getState().pendingReencodeConfirm !== null
+        isModalDialogOpen()
       ) {
         return;
       }
@@ -350,7 +399,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="relative aspect-video max-h-[calc((100dvh-27rem)*0.55)] w-full overflow-hidden rounded-lg border border-zinc-800 bg-black">
+      <div className="relative aspect-video max-h-[calc((100dvh-29.5rem)*0.55)] w-full overflow-hidden rounded-lg border border-zinc-800 bg-black">
         {media && streamUrl ? (
           <video
             key={media.streamKey}
@@ -360,7 +409,12 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
             playsInline
             onPlay={() => setIsPlaying(true)}
             onPause={() => setIsPlaying(false)}
-            onEnded={() => {
+            onEnded={(e) => {
+              if (loopEnabled) {
+                e.currentTarget.currentTime = loopStartSec;
+                void e.currentTarget.play().catch(() => setIsPlaying(false));
+                return;
+              }
               setIsPlaying(false);
               setCurrentTime(durationSec);
             }}
@@ -371,7 +425,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
               }
             }}
             onTimeUpdate={(e) => {
-              setCurrentTime(e.currentTarget.currentTime);
+              syncPlaybackTime(e.currentTarget, e.currentTarget.currentTime);
             }}
             onSeeked={(e) => {
               setCurrentTime(e.currentTarget.currentTime);
@@ -525,6 +579,33 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums text-zinc-200">
+          <select
+            aria-label="재생 속도"
+            value={playbackRate}
+            disabled={!media}
+            onChange={(e) => {
+              setPlaybackRate(Number(e.target.value));
+              // 이어서 재생 단축키를 쓸 수 있게 한다.
+              e.target.blur();
+            }}
+            className="min-h-8 rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 text-xs text-zinc-100 focus:border-blue-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {PLAYBACK_RATES.map((rate) => (
+              <option key={rate} value={rate}>
+                {rate}x
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            aria-pressed={loopEnabled}
+            disabled={!media}
+            onClick={toggleLoop}
+            title="In/Out 구간, 선택한 컷, 영상 전체 순으로 반복 구간을 정합니다."
+            className="min-h-8 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1 font-sans text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40 aria-pressed:border-blue-600 aria-pressed:bg-blue-950/80 aria-pressed:text-blue-200"
+          >
+            구간 반복
+          </button>
           <span data-testid="timecode-readout">
             {formatTimecode(currentTime, effectiveFps)} /{" "}
             {formatTimecode(durationSec, effectiveFps)}
@@ -546,6 +627,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
       </div>
 
       <TimelineCanvas
+        key={media?.id}
         durationSec={timelineDurationSec}
         currentTime={currentTime}
         fps={effectiveFps}
@@ -558,6 +640,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         selectedSubtitleId={selectedSubtitleId}
         onSelectSubtitle={selectSubtitle}
         disabled={timelineDurationSec <= 0}
+        playing={isPlaying}
         onSeek={seekTo}
       />
     </div>

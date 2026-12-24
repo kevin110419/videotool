@@ -1,0 +1,41 @@
+{
+  "videotoolProject": 1,
+  "media": [
+    "C:\\videos\\intro.mp4",
+    "C:\\videos\\main.mkv"
+  ],
+  "cuts": [
+    {
+      "file": "C:\\videos\\main.mkv",
+      "startSec": 7.1000000000000005,
+      "endSec": 30.25
+    },
+    {
+      "file": "C:\\videos\\intro.mp4",
+      "startSec": 0.0,
+      "endSec": 12.5
+    },
+    {
+      "file": "C:\\videos\\main.mkv",
+      "startSec": 0.0,
+      "endSec": 7.1000000000000005
+    }
+  ],
+  "subtitles": {
+    "sourcePath": "C:\\videos\\main.mkv",
+    "segments": [
+      {
+        "startMs": 1000,
+        "endMs": 2500,
+        "original": "Hello\n\"world\"",
+        "translation": "안녕\n세계"
+      },
+      {
+        "startMs": 3000,
+        "endMs": 4001,
+        "original": "Bye",
+        "translation": ""
+      }
+    ]
+  }
+}

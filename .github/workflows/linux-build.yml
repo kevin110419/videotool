@@ -1,0 +1,60 @@
+# main의 앱 소스가 바뀌면 Linux 설치 파일(deb, AppImage)을 자동으로 빌드한다. 테스트는 실행하지 않는다.
+name: Linux build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - src/**
+      - src-tauri/**
+      - index.html
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - tsconfig*.json
+      - vite.config.ts
+      - .github/workflows/linux-build.yml
+      - "!src/test/**"
+      - "!src-tauri/tests/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl wget file patchelf xdg-utils libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Install dependencies
+        run: |
+          npm install -g pnpm@12.30.1
+          pnpm install --frozen-lockfile
+      - name: Build packages
+        run: pnpm tauri build --bundles deb,appimage
+        env:
+          # linuxdeploy의 strip과 FUSE 마운트가 실패하는 환경이 있어 둘 다 사용하지 않는다.
+          NO_STRIP: "true"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: videotool-linux-x64
+          path: |
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error

@@ -136,6 +136,7 @@ flowchart TB
 |---|---|---|
 | **로컬 DB** | **SQLite (`rusqlite`, bundled)** | 프로젝트 이력, 컷 후보 캐시, 사용자 사전 프로파일 및 용어 데이터, 설치된 런타임/모델 인벤토리 관리. |
 | **자막 파싱/생성** | **Rust 자체 자막 모듈** | SRT, ASS, VTT 파싱·직렬화, 타임코드 산술 연산, 컷 편집 구간 기준 자막 자동 분할·오프셋 재계산. |
+| **프로젝트 파일** | **JSON (`serde_json`, 형식 버전 포함)** | 원본 파일 경로, 컷 목록, 자막 트랙(세그먼트별 원문·번역문) 저장. 임시 파일에 쓴 뒤 교체하여 저장 중 종료되어도 기존 파일을 유지한다. |
 | **설정 파일** | **JSON / TOML** | 앱 전역 설정, 장면 탐지 프리셋, 사용자 사전 Import/Export(JSON, CSV via `csv` 크레이트). |
 
 ---
@@ -189,6 +190,7 @@ videotool/
 │   ├── whisper/                # GGML Whisper 모델 파일
 │   ├── llm/                    # GGUF 로컬 LLM 모델 파일
 │   └── vision/                 # YuNet, 경량 분류기, Silero VAD ONNX 모델
+├── autosave/                   # 자동 저장 기록과 아직 저장하지 않은 작업의 자동 저장 파일
 └── cache/                      # 썸네일 스트립, 오디오 파형, 미리보기 변환 파일·임시 작업 파일(앱 종료 시 비우고, 비정상 종료 후에는 다음 시작 시 비움)
 ```
 
@@ -200,6 +202,7 @@ videotool/
 |---|---|---|
 | **패키지 매니저** | `pnpm` (프론트엔드) + `Cargo` (Rust) | 의존성 잠금 및 빠른 빌드. |
 | **설치 패키지** | Tauri Bundler — Windows: `NSIS`(user·admin), Linux: `AppImage`/`.deb` | Windows user 버전은 관리자 권한 없이 현재 사용자의 `%LOCALAPPDATA%\videotool`에, admin 버전은 관리자 권한으로 모든 사용자용 `C:\Program Files\videotool`에 기본 설치. 기본 설치 파일에는 경량 UI·Rust 코어만 포함하여 초기 다운로드 크기 최소화. |
+| **Linux 자동 빌드** | GitHub Actions `.github/workflows/linux-build.yml` (`ubuntu-24.04`) | `main`에 앱 소스 변경이 푸시되면 `.deb`와 `AppImage`를 빌드해 실행 결과의 아티팩트로 보관한다. 테스트는 실행하지 않는다. |
 | **앱 업데이트 (`추가`, `F-12-1`)** | **Tauri v2 `tauri-plugin-updater` + `tauri-plugin-process`** | 정적 JSON 엔드포인트(`latest.json`) 기반 버전 확인, Ed25519(minisign) 서명 검증, Windows `NSIS` 및 Linux `AppImage` 인앱 업그레이드·재시작 지원(`.deb` 환경은 릴리즈 다운로드 안내 폴백). |
 | **단위 / 통합 테스트** | Rust `cargo test`, Frontend `Vitest` + `Testing Library` | 타임코드 동기화, SRT/ASS/VTT 파싱, 사용자 사전 치환, 컷 후보 시간축 병합, FFmpeg 명령 생성, JSON 청크 파싱 검증. |
 | **E2E / 회귀 테스트** | 합성 테스트 영상(3분할 레이아웃·음성 포함 샘플) 기반 자동 파이프라인 테스트 | 자르기/병합 프레임 정합성, 3분할 장면 탐지 재현율, STT→사전→번역 파이프라인 회귀 검증. |

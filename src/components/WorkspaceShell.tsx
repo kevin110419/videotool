@@ -1,12 +1,17 @@
 import * as Tabs from "@radix-ui/react-tabs";
 import { useEffect, useState } from "react";
+import { subscribeCloseRequested } from "../services/project";
 import { subscribeSttCompleted } from "../services/stt";
 import { subscribeTranslateCompleted } from "../services/translate";
 import { useAppStore, type TabId } from "../stores/appStore";
+import { useProjectStore } from "../stores/projectStore";
 import { useSttStore } from "../stores/sttStore";
 import { useTranslateStore } from "../stores/translateStore";
 import { EditWorkspace } from "./EditWorkspace";
+import { Icon } from "./Icon";
 import { JobStatusBar } from "./JobStatusBar";
+import { ProjectDialogs, ProjectNoticeBanner } from "./ProjectDialogs";
+import { ProjectMenu } from "./ProjectMenu";
 import { RuntimeFallbackNotice } from "./RuntimeStatusPanel";
 import { SettingsWorkspace } from "./SettingsWorkspace";
 import { SttWorkspace } from "./SttWorkspace";
@@ -48,22 +53,8 @@ const TABS: readonly {
   },
 ];
 
-function Icon({ path }: { path: string }) {
-  return (
-    <svg
-      aria-hidden="true"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="size-5 shrink-0"
-    >
-      <path d={path} />
-    </svg>
-  );
-}
+/** PRESET-07 확정 값 */
+const AUTOSAVE_INTERVAL_MS = 60_000;
 
 export function WorkspaceShell() {
   const activeWorkspace = useAppStore((s) => s.activeWorkspace);
@@ -76,6 +67,34 @@ export function WorkspaceShell() {
   useEffect(() => {
     void loadBootstrap();
   }, [loadBootstrap]);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    void useProjectStore.getState().loadRecoverable();
+    const timer = window.setInterval(
+      () => void useProjectStore.getState().autosave(),
+      AUTOSAVE_INTERVAL_MS,
+    );
+    void subscribeCloseRequested(async (event) => {
+      if (!(await useProjectStore.getState().prepareClose())) {
+        event.preventDefault();
+      }
+    }).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      unlisten?.();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -171,6 +190,7 @@ export function WorkspaceShell() {
             </Tabs.Trigger>
           ))}
         </Tabs.List>
+        <ProjectMenu expanded={sidebarOpen} />
       </header>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -201,6 +221,7 @@ export function WorkspaceShell() {
             </div>
           )}
 
+          <ProjectNoticeBanner />
           <RuntimeFallbackNotice />
 
           {TABS.map(({ id, Content }) => (
@@ -215,6 +236,7 @@ export function WorkspaceShell() {
         </main>
         <JobStatusBar />
       </div>
+      <ProjectDialogs />
     </Tabs.Root>
   );
 }

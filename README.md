@@ -20,12 +20,18 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
   - 커스텀 HTTP `Range` 스트리밍 프로토콜 기반 대용량 영상 무복사 탐색 및 WebView 미지원 코덱 대상 FFmpeg 프록시 변환 지원
 - **재생 및 타임라인 제어**
   - 재생·일시정지(`Space`), 이전/다음 프레임 이동(`,` `.`), 이전/다음 키프레임 이동(`←` `→`), 볼륨 조절(`↑` `↓`)
+  - 배속 재생(0.5x~4.0x), 구간 반복 재생(In/Out 지정 구간 → 선택한 컷 → 영상 전체 순으로 적용)
+  - 타임라인 확대·축소(`Ctrl`+휠) 및 가로 이동(`Shift`+휠, 스크롤 막대)
   - `HHMMSS` 시간 입력 이동, Canvas 2D 타임라인 스크러빙(`Shift`+드래그는 1/10 속도로 미세 이동) 및 타임코드 동기화
   - 영상 미리보기 위 실시간 자막 오버레이 표시 및 자막 트랙 블록·리스트 뷰 양방향 동기화
 - **단일 트랙 컷 편집 및 내보내기**
   - In/Out 구간 지정, 클립 분할(Split), 삭제(Delete), 순서 재배열, 다중 파일 단일 트랙 배치
   - 무손실 고속 모드(`-c copy` + `concat` demuxer) 기반 단일 파일 병합 및 개별 컷 일괄 저장
   - 저장 전 컷 시작 지점의 키프레임 여부와 병합할 스트림의 호환성(코덱·해상도·FPS·픽셀 포맷·오디오) 검증, 조건에 맞지 않으면 정밀 재인코딩(`MKV` / `libx264` CRF 21 / `libopus` 96k) 전환 확인 대화상자 제공
+- **프로젝트 저장 및 실행 취소**
+  - 원본 파일 경로, 컷 목록, 자막(원문·번역문)을 텍스트 편집기로 수정할 수 있는 JSON(`.json`) 파일로 저장·복원 (`Ctrl+S` 저장, `Ctrl+Shift+S` 다른 이름으로 저장, `Ctrl+O` 열기)
+  - 변경이 있으면 1분마다 프로젝트 파일 옆에 별도 파일로 자동 저장, 비정상 종료 후 다음 실행 시 복구 안내, 저장하지 않은 변경이 있으면 종료 전 확인
+  - 컷 편집과 자막 편집(STT·번역에 의한 자막 교체 포함)의 실행 취소·다시 실행 최대 100단계 (`Ctrl+Z`, `Ctrl+Y`)
 - **자막 편집 및 SRT 입출력**
   - 외부 SRT(`.srt`) 파일 불러오기, 세그먼트 텍스트·시작/종료 타임코드 직접 수정
   - UTF-8(BOM 없음) 규격 SRT 파일 내보내기
@@ -90,8 +96,8 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
 
 ### 로컬 데이터 경로
 
-- **Windows**: `%LOCALAPPDATA%\videotool\` (`db/`, `config/config.toml`, `runtimes/`, `models/`, `cache/`)
-- **Linux**: `~/.local/share/videotool/` (`db/`, `config/config.toml`, `runtimes/`, `models/`, `cache/`)
+- **Windows**: `%LOCALAPPDATA%\videotool\` (`db/`, `config/config.toml`, `runtimes/`, `models/`, `cache/`, `autosave/`)
+- **Linux**: `~/.local/share/videotool/` (`db/`, `config/config.toml`, `runtimes/`, `models/`, `cache/`, `autosave/`)
 
 앱을 제거해도 이 폴더는 남습니다. 내려받은 런타임과 모델이 차지한 디스크 공간을 회수하려면 앱 제거 후 이 폴더를 직접 삭제합니다.
 
@@ -110,10 +116,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 # Windows 설치 파일 빌드 (user·admin)
 pnpm build:windows
-
-# Linux 설치 파일 빌드
-pnpm tauri build
 ```
+
+Linux 설치 파일(`.deb`, `AppImage`)은 `main`에 앱 소스 변경이 푸시되면 GitHub Actions의 `Linux build` 워크플로가 자동으로 빌드합니다. 결과는 해당 실행의 아티팩트 `videotool-linux-x64`에서 받습니다.
 
 ---
 

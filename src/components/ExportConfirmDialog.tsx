@@ -1,38 +1,15 @@
-import { useEffect, useId, useRef } from "react";
+import { useId } from "react";
 import { useTimelineStore } from "../stores/timelineStore";
+import { useModalDialog } from "./useModalDialog";
 
 export function ExportConfirmDialog() {
   const titleId = useId();
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const pending = useTimelineStore((s) => s.pendingReencodeConfirm);
+  const dialogRef = useModalDialog(pending !== null);
   const confirmReencodeExport = useTimelineStore(
     (s) => s.confirmReencodeExport,
   );
   const cancelReencodeExport = useTimelineStore((s) => s.cancelReencodeExport);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) {
-      return;
-    }
-
-    if (pending) {
-      if (!dialog.open) {
-        if (typeof dialog.showModal === "function") {
-          dialog.showModal();
-        } else {
-          // jsdom 등 showModal 미구현 환경용 폴백
-          dialog.setAttribute("open", "");
-        }
-      }
-    } else if (dialog.open) {
-      if (typeof dialog.close === "function") {
-        dialog.close();
-      } else {
-        dialog.removeAttribute("open");
-      }
-    }
-  }, [pending]);
 
   const handleClose = () => {
     const dialog = dialogRef.current;

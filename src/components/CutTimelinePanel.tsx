@@ -9,6 +9,7 @@ import {
   resolveEffectiveFps,
   splitFileNameExtension,
 } from "../utils/timecode";
+import { isModalDialogOpen } from "./useModalDialog";
 
 interface CutTimelinePanelProps {
   activeMedia: MediaMetadata | null;
@@ -82,7 +83,7 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
         tag === "TEXTAREA" ||
         tag === "SELECT" ||
         target?.isContentEditable ||
-        useTimelineStore.getState().pendingReencodeConfirm !== null
+        isModalDialogOpen()
       ) {
         return;
       }
@@ -115,6 +116,9 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
 
   const handleSelectClip = (clip: TimelineClip) => {
     selectClip(clip.id);
+    if (!clip.mediaId) {
+      return;
+    }
     if (activeMedia?.id !== clip.mediaId) {
       selectMedia(clip.mediaId);
     }
@@ -397,6 +401,11 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
                     {formatDurationMs(clip.sourceStartSec)} ~{" "}
                     {formatDurationMs(clip.sourceEndSec)}
                   </span>
+                  {!clip.mediaId && (
+                    <span className="text-[10px] font-medium text-amber-300">
+                      원본 파일 없음 · 다시 불러오면 연결됩니다
+                    </span>
+                  )}
                 </button>
               </li>
             );

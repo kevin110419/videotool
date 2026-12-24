@@ -13,6 +13,14 @@ import {
   formatRulerLabel,
   formatTimecode,
 } from "../utils/timecode";
+import {
+  MIN_VIEW_SEC,
+  moveView,
+  resolveView,
+  revealTime,
+  zoomView,
+  type TimelineView,
+} from "../utils/timelineView";
 
 export interface TimelineCanvasClipOverlay {
   id: string;
@@ -34,6 +42,7 @@ export interface TimelineCanvasProps {
   selectedSubtitleId?: string | null;
   onSelectSubtitle?: (segmentId: string) => void;
   disabled?: boolean;
+  playing?: boolean;
   onSeek: (timeSec: number) => void;
 }
 
@@ -45,6 +54,8 @@ const SUBTITLE_TRACK_TOP = 82;
 const SUBTITLE_TRACK_HEIGHT = 32;
 const HORIZONTAL_PADDING = 12;
 const FINE_SCRUB_RATIO = 0.1;
+const BUTTON_ZOOM_FACTOR = 0.5;
+const MAX_KEYFRAME_TICKS = 800;
 
 export function TimelineCanvas({
   durationSec,
@@ -59,16 +70,24 @@ export function TimelineCanvas({
   selectedSubtitleId = null,
   onSelectSubtitle,
   disabled = false,
+  playing = false,
   onSeek,
 }: TimelineCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [canvasWidth, setCanvasWidth] = useState(640);
   const [isScrubbing, setIsScrubbing] = useState(false);
+  const [view, setView] = useState<TimelineView>(null);
+  const {
+    startSec: viewStart,
+    lengthSec: viewLength,
+    endSec: viewEnd,
+  } = resolveView(view, durationSec);
 
   const pendingSeekRef = useRef<number | null>(null);
   const rafSeekRef = useRef<number | null>(null);
   const scrubRef = useRef({ clientX: 0, timeSec: 0 });
+  const previousTimeRef = useRef(currentTime);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -98,6 +117,59 @@ export function TimelineCanvas({
       }
     };
   }, []);
+
+  // 재생 위치가 보이는 구간을 벗어나면 따라간다. 재생 중 다른 곳을 보고 있으면 그대로 둔다.
+  useEffect(() => {
+    const previous = previousTimeRef.current;
+    previousTimeRef.current = currentTime;
+    if (currentTime === previous) {
+      return;
+    }
+    setView((prev) => {
+      const { startSec, endSec } = resolveView(prev, durationSec);
+      const wasVisible = previous >= startSec && previous <= endSec;
+      return playing && !wasVisible
+        ? prev
+        : revealTime(prev, durationSec, currentTime, isScrubbing);
+    });
+  }, [currentTime, durationSec, isScrubbing, playing]);
+
+  // React의 onWheel은 passive로 등록되어 WebView의 화면 확대를 막지 못하므로 직접 등록한다.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || disabled || durationSec <= 0) {
+      return;
+    }
+    const onWheel = (e: WheelEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const trackWidth = Math.max(1, rect.width - HORIZONTAL_PADDING * 2);
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const ratio = (e.clientX - rect.left - HORIZONTAL_PADDING) / trackWidth;
+        const anchor = Math.max(0, Math.min(1, ratio));
+        const factor = Math.exp(e.deltaY * 0.002);
+        setView((prev) => zoomView(prev, durationSec, factor, anchor));
+        return;
+      }
+      const deltaPx = e.deltaX || (e.shiftKey ? e.deltaY : 0);
+      if (deltaPx !== 0) {
+        e.preventDefault();
+        setView((prev) => {
+          const { startSec, lengthSec } = resolveView(prev, durationSec);
+          const movedSec = (deltaPx / trackWidth) * lengthSec;
+          return moveView(prev, durationSec, startSec + movedSec);
+        });
+      }
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, [disabled, durationSec]);
+
+  const zoomByButton = (factor: number) => {
+    const ratio = (currentTime - viewStart) / viewLength;
+    const anchor = ratio >= 0 && ratio <= 1 ? ratio : 0.5;
+    setView((prev) => zoomView(prev, durationSec, factor, anchor));
+  };
 
   const scheduleSeek = useCallback(
     (timeSec: number, immediate = false) => {
@@ -138,9 +210,9 @@ export function TimelineCanvas({
       const rect = canvas.getBoundingClientRect();
       const trackWidth = Math.max(1, rect.width - HORIZONTAL_PADDING * 2);
       const ratio = (clientX - rect.left - HORIZONTAL_PADDING) / trackWidth;
-      return ratio * durationSec;
+      return viewStart + ratio * viewLength;
     },
-    [durationSec],
+    [durationSec, viewLength, viewStart],
   );
 
   const hitTestSubtitle = useCallback(
@@ -166,22 +238,20 @@ export function TimelineCanvas({
       const trackLeft = HORIZONTAL_PADDING;
       const trackWidth = Math.max(1, rect.width - HORIZONTAL_PADDING * 2);
 
+      const toX = (sec: number) =>
+        trackLeft + ((sec - viewStart) / viewLength) * trackWidth;
+
       for (let i = subtitleSegments.length - 1; i >= 0; i -= 1) {
         const seg = subtitleSegments[i];
-        const sStart = Math.max(0, Math.min(durationSec, seg.startMs / 1000));
-        const sEnd = Math.max(sStart, Math.min(durationSec, seg.endMs / 1000));
-        const x1 = trackLeft + (sStart / durationSec) * trackWidth;
-        const x2 = Math.max(
-          x1 + 6,
-          trackLeft + (sEnd / durationSec) * trackWidth,
-        );
+        const x1 = toX(seg.startMs / 1000);
+        const x2 = Math.max(x1 + 6, toX(seg.endMs / 1000));
         if (localX >= x1 && localX <= x2) {
           return seg;
         }
       }
       return null;
     },
-    [durationSec, subtitleSegments],
+    [durationSec, subtitleSegments, viewLength, viewStart],
   );
 
   const handlePointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
@@ -319,6 +389,14 @@ export function TimelineCanvas({
 
     const trackLeft = HORIZONTAL_PADDING;
     const trackWidth = Math.max(1, width - HORIZONTAL_PADDING * 2);
+    const toX = (sec: number) =>
+      trackLeft + ((sec - viewStart) / viewLength) * trackWidth;
+    // 보이는 구간 밖의 끝점은 트랙 바로 바깥으로 당겨 그린다. 트랙 밖은 clip으로 잘린다.
+    const overscan = viewLength * 0.05;
+    const toVisibleX = (sec: number) =>
+      toX(Math.max(viewStart - overscan, Math.min(viewEnd + overscan, sec)));
+    const isVisible = (startSec: number, endSec: number) =>
+      endSec >= viewStart && startSec <= viewEnd;
 
     if (durationSec <= 0) {
       ctx.fillStyle = "#71717a";
@@ -334,16 +412,19 @@ export function TimelineCanvas({
     }
 
     // 시간 눈금(Major / Minor)
-    const { majorSec, minorSec } = computeRulerInterval(durationSec, trackWidth);
+    const { majorSec, minorSec } = computeRulerInterval(viewLength, trackWidth);
     const includeHours = durationSec >= 3600;
     const includeTenths = majorSec < 1;
 
     ctx.strokeStyle = "#3f3f46";
     ctx.lineWidth = 1;
-    const minorCount = Math.min(2000, Math.floor(durationSec / minorSec));
-    for (let i = 0; i <= minorCount; i += 1) {
-      const sec = i * minorSec;
-      const x = Math.round(trackLeft + (sec / durationSec) * trackWidth) + 0.5;
+    const firstMinor = Math.ceil(viewStart / minorSec);
+    const lastMinor = Math.min(
+      firstMinor + 2000,
+      Math.floor(viewEnd / minorSec),
+    );
+    for (let i = firstMinor; i <= lastMinor; i += 1) {
+      const x = Math.round(toX(i * minorSec)) + 0.5;
       ctx.beginPath();
       ctx.moveTo(x, RULER_HEIGHT - 6);
       ctx.lineTo(x, RULER_HEIGHT);
@@ -356,10 +437,14 @@ export function TimelineCanvas({
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
 
-    const majorCount = Math.min(400, Math.floor(durationSec / majorSec));
-    for (let i = 0; i <= majorCount; i += 1) {
+    const firstMajor = Math.ceil(viewStart / majorSec);
+    const lastMajor = Math.min(
+      firstMajor + 400,
+      Math.floor(viewEnd / majorSec),
+    );
+    for (let i = firstMajor; i <= lastMajor; i += 1) {
       const sec = i * majorSec;
-      const x = Math.round(trackLeft + (sec / durationSec) * trackWidth) + 0.5;
+      const x = Math.round(toX(sec)) + 0.5;
       ctx.beginPath();
       ctx.moveTo(x, RULER_HEIGHT - 12);
       ctx.lineTo(x, RULER_HEIGHT);
@@ -378,9 +463,14 @@ export function TimelineCanvas({
     ctx.strokeStyle = "#334155";
     ctx.strokeRect(trackLeft + 0.5, trackTop + 0.5, trackWidth - 1, trackHeight - 1);
 
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(trackLeft, trackTop, trackWidth, height - trackTop);
+    ctx.clip();
+
     // 경과 구간 하이라이트
-    const clampedRatio = Math.max(0, Math.min(1, currentTime / durationSec));
-    const playheadX = trackLeft + clampedRatio * trackWidth;
+    const playheadSec = Math.max(0, Math.min(durationSec, currentTime));
+    const playheadX = toVisibleX(playheadSec);
     ctx.fillStyle = "rgba(59, 130, 246, 0.22)";
     ctx.fillRect(trackLeft + 1, trackTop + 1, Math.max(0, playheadX - trackLeft - 1), trackHeight - 2);
 
@@ -388,8 +478,11 @@ export function TimelineCanvas({
     for (const clip of clipOverlays) {
       const cStart = Math.max(0, Math.min(durationSec, clip.startSec));
       const cEnd = Math.max(cStart, Math.min(durationSec, clip.endSec));
-      const x1 = trackLeft + (cStart / durationSec) * trackWidth;
-      const x2 = trackLeft + (cEnd / durationSec) * trackWidth;
+      if (!isVisible(cStart, cEnd)) {
+        continue;
+      }
+      const x1 = toVisibleX(cStart);
+      const x2 = toVisibleX(cEnd);
       const w = Math.max(2, x2 - x1);
       ctx.fillStyle = clip.selected
         ? "rgba(37, 99, 235, 0.35)"
@@ -405,14 +498,14 @@ export function TimelineCanvas({
       const rangeStart = Math.max(0, Math.min(durationSec, markInSec ?? 0));
       const rangeEnd = Math.max(0, Math.min(durationSec, markOutSec ?? durationSec));
       if (rangeEnd > rangeStart) {
-        const rx1 = trackLeft + (rangeStart / durationSec) * trackWidth;
-        const rx2 = trackLeft + (rangeEnd / durationSec) * trackWidth;
+        const rx1 = toVisibleX(rangeStart);
+        const rx2 = toVisibleX(rangeEnd);
         ctx.fillStyle = "rgba(16, 185, 129, 0.24)";
         ctx.fillRect(rx1, trackTop + 1, Math.max(1, rx2 - rx1), trackHeight - 2);
       }
 
       if (markInSec !== null) {
-        const inX = Math.round(trackLeft + (Math.max(0, Math.min(durationSec, markInSec)) / durationSec) * trackWidth) + 0.5;
+        const inX = Math.round(toVisibleX(markInSec)) + 0.5;
         ctx.strokeStyle = "#10b981";
         ctx.lineWidth = 2;
         ctx.beginPath();
@@ -421,7 +514,7 @@ export function TimelineCanvas({
         ctx.stroke();
       }
       if (markOutSec !== null) {
-        const outX = Math.round(trackLeft + (Math.max(0, Math.min(durationSec, markOutSec)) / durationSec) * trackWidth) + 0.5;
+        const outX = Math.round(toVisibleX(markOutSec)) + 0.5;
         ctx.strokeStyle = "#f59e0b";
         ctx.lineWidth = 2;
         ctx.beginPath();
@@ -445,17 +538,16 @@ export function TimelineCanvas({
       ctx.restore();
     }
 
-    // 키프레임 눈금 (최대 800개 간격 샘플링으로 장시간 영상에서도 60fps 유지)
-    if (keyframeTimestampsSec.length > 0) {
-      const stride = Math.max(1, Math.ceil(keyframeTimestampsSec.length / 800));
+    // 보이는 구간의 키프레임 눈금 (최대 800개 간격 샘플링으로 장시간 영상에서도 60fps 유지)
+    const visibleKeyframes = keyframeTimestampsSec.filter(
+      (kf) => kf >= viewStart && kf <= viewEnd,
+    );
+    if (visibleKeyframes.length > 0) {
+      const stride = Math.ceil(visibleKeyframes.length / MAX_KEYFRAME_TICKS);
       ctx.strokeStyle = "rgba(250, 204, 21, 0.65)";
       ctx.lineWidth = 1;
-      for (let i = 0; i < keyframeTimestampsSec.length; i += stride) {
-        const kf = keyframeTimestampsSec[i];
-        if (kf < 0 || kf > durationSec) {
-          continue;
-        }
-        const kx = Math.round(trackLeft + (kf / durationSec) * trackWidth) + 0.5;
+      for (let i = 0; i < visibleKeyframes.length; i += stride) {
+        const kx = Math.round(toX(visibleKeyframes[i])) + 0.5;
         ctx.beginPath();
         ctx.moveTo(kx, trackTop + trackHeight - 7);
         ctx.lineTo(kx, trackTop + trackHeight - 1);
@@ -487,14 +579,30 @@ export function TimelineCanvas({
       );
     } else {
       const currentMs = Math.round(currentTime * 1000);
+      let lastX1 = Number.POSITIVE_INFINITY;
+      let lastX2 = Number.NEGATIVE_INFINITY;
       for (const seg of subtitleSegments) {
         const sStart = Math.max(0, Math.min(durationSec, seg.startMs / 1000));
         const sEnd = Math.max(sStart, Math.min(durationSec, seg.endMs / 1000));
-        const sx1 = trackLeft + (sStart / durationSec) * trackWidth;
-        const sx2 = trackLeft + (sEnd / durationSec) * trackWidth;
+        if (!isVisible(sStart, sEnd)) {
+          continue;
+        }
+        const sx1 = toVisibleX(sStart);
+        const sx2 = toVisibleX(sEnd);
         const sw = Math.max(3, sx2 - sx1);
         const isSelected = seg.id === selectedSubtitleId;
         const isActive = seg.startMs <= currentMs && currentMs < seg.endMs;
+        // 축소해 한 픽셀에 여러 자막이 겹치면 직전에 그린 자리와 같은 자막은 건너뛴다.
+        if (
+          !isSelected &&
+          !isActive &&
+          sx1 >= lastX1 &&
+          sx1 + sw <= lastX2 + 1
+        ) {
+          continue;
+        }
+        lastX1 = sx1;
+        lastX2 = sx1 + sw;
 
         ctx.fillStyle = isSelected
           ? "rgba(168, 85, 247, 0.48)"
@@ -533,12 +641,18 @@ export function TimelineCanvas({
           const singleLine = seg.text.replace(/\r?\n/g, " / ");
           ctx.fillText(
             singleLine,
-            sx1 + 5,
+            Math.max(sx1, trackLeft) + 5,
             SUBTITLE_TRACK_TOP + SUBTITLE_TRACK_HEIGHT / 2,
           );
           ctx.restore();
         }
       }
+    }
+
+    ctx.restore();
+
+    if (!isVisible(playheadSec, playheadSec)) {
+      return;
     }
 
     // 재생 헤드 라인 + 상단 핸들
@@ -586,10 +700,16 @@ export function TimelineCanvas({
     markOutSec,
     selectedSubtitleId,
     subtitleSegments,
+    viewEnd,
+    viewLength,
+    viewStart,
   ]);
 
   const timecodeText = formatTimecode(currentTime, fps);
   const durationText = formatTimecode(durationSec, fps);
+
+  const zoomButtonClass =
+    "min-h-7 min-w-8 rounded border border-zinc-700 bg-zinc-800 px-2 text-xs text-zinc-200 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40";
 
   return (
     <div
@@ -614,6 +734,52 @@ export function TimelineCanvas({
         style={{ width: "100%", height: `${TIMELINE_HEIGHT}px`, touchAction: "pan-y" }}
         className="block cursor-ew-resize select-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-400"
       />
+      <div className="flex items-center gap-1.5 border-t border-zinc-800 px-3 py-1">
+        <button
+          type="button"
+          aria-label="타임라인 축소"
+          title="축소 (Ctrl+휠)"
+          disabled={disabled || view === null}
+          onClick={() => zoomByButton(1 / BUTTON_ZOOM_FACTOR)}
+          className={zoomButtonClass}
+        >
+          −
+        </button>
+        <button
+          type="button"
+          aria-label="타임라인 확대"
+          title="확대 (Ctrl+휠)"
+          disabled={disabled || viewLength <= MIN_VIEW_SEC}
+          onClick={() => zoomByButton(BUTTON_ZOOM_FACTOR)}
+          className={zoomButtonClass}
+        >
+          +
+        </button>
+        <button
+          type="button"
+          aria-label="타임라인 전체 보기"
+          disabled={disabled || view === null}
+          onClick={() => setView(null)}
+          className={zoomButtonClass}
+        >
+          전체
+        </button>
+        <input
+          type="range"
+          aria-label="타임라인 가로 이동"
+          title="가로 이동 (Shift+휠)"
+          min={0}
+          max={Math.max(0, durationSec - viewLength)}
+          step="any"
+          value={viewStart}
+          disabled={disabled || view === null}
+          onChange={(e) => {
+            const startSec = e.target.valueAsNumber;
+            setView((prev) => moveView(prev, durationSec, startSec));
+          }}
+          className="h-5 min-w-0 flex-1 disabled:opacity-40"
+        />
+      </div>
     </div>
   );
 }

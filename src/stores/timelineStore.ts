@@ -6,6 +6,7 @@ import {
   pickExportDirectory,
   startExportJob,
 } from "../services/media";
+import { extractFileName } from "../services/subtitle";
 import { useJobStore } from "./jobStore";
 import type {
   CompatibilityReport,
@@ -15,6 +16,7 @@ import type {
   MediaMetadata,
   TimelineClip,
 } from "../types/media";
+import type { ProjectCut } from "../types/project";
 
 const MIN_CLIP_DURATION_SEC = 0.05;
 
@@ -43,7 +45,9 @@ export interface TimelineStoreState {
   pendingReencodeConfirm: PendingReencodeConfirm | null;
   lastExportResult: ExportCompletedEvent | null;
   exportError: string | null;
-  ensureMediaOnTimeline: (items: MediaMetadata[]) => void;
+  /** 원본 경로가 같은 컷에 미디어를 연결한다. addMissing이면 컷이 없는 미디어를 전체 길이로 추가한다. */
+  ensureMediaOnTimeline: (items: MediaMetadata[], addMissing?: boolean) => void;
+  loadCuts: (cuts: ProjectCut[]) => void;
   addClipFromMedia: (
     media: MediaMetadata,
     range?: { startSec: number; endSec: number },
@@ -64,6 +68,18 @@ export interface TimelineStoreState {
   handleExportCompleted: (event: ExportCompletedEvent) => void;
   clearExportNotice: () => void;
   reset: () => void;
+}
+
+/** 컷의 mediaId를 현재 불러온 미디어에 맞춘다. 원본이 없는 컷은 연결을 해제한다. */
+export function relinkClips(
+  clips: TimelineClip[],
+  items: MediaMetadata[],
+): TimelineClip[] {
+  const ids = new Map(items.map((item) => [item.path, item.id]));
+  return clips.map((clip) => {
+    const mediaId = ids.get(clip.mediaPath) ?? "";
+    return clip.mediaId === mediaId ? clip : { ...clip, mediaId };
+  });
 }
 
 function toExportCutClips(clips: TimelineClip[]): ExportCutClip[] {
@@ -107,26 +123,29 @@ export const useTimelineStore = create<TimelineStoreState>()(
     lastExportResult: null,
     exportError: null,
 
-    ensureMediaOnTimeline: (items) =>
+    ensureMediaOnTimeline: (items, addMissing = true) =>
       set((state) => {
         for (const media of items) {
-          if (media.durationSec < MIN_CLIP_DURATION_SEC) {
-            continue;
-          }
-          const alreadyExists = state.clips.some(
-            (clip) => clip.mediaId === media.id,
+          const existing = state.clips.filter(
+            (clip) => clip.mediaPath === media.path,
           );
-          if (alreadyExists) {
+          for (const clip of existing) {
+            clip.mediaId = media.id;
+          }
+          if (
+            !addMissing ||
+            existing.length > 0 ||
+            media.durationSec < MIN_CLIP_DURATION_SEC
+          ) {
             continue;
           }
           const clip: TimelineClip = {
             id: allocateClipId(),
             mediaId: media.id,
+            mediaPath: media.path,
             fileName: media.fileName,
             sourceStartSec: 0,
             sourceEndSec: media.durationSec,
-            sourceDurationSec: media.durationSec,
-            fps: media.fps,
           };
           state.clips.push(clip);
           if (!state.selectedClipId) {
@@ -134,6 +153,21 @@ export const useTimelineStore = create<TimelineStoreState>()(
           }
         }
       }),
+
+    loadCuts: (cuts) => {
+      get().reset();
+      set((state) => {
+        state.clips = cuts.map((cut) => ({
+          id: allocateClipId(),
+          mediaId: "",
+          mediaPath: cut.file,
+          fileName: extractFileName(cut.file),
+          sourceStartSec: cut.startSec,
+          sourceEndSec: cut.endSec,
+        }));
+        state.selectedClipId = state.clips[0]?.id ?? null;
+      });
+    },
 
     addClipFromMedia: (media, range) => {
       const startSec = Math.max(
@@ -151,11 +185,10 @@ export const useTimelineStore = create<TimelineStoreState>()(
       const clip: TimelineClip = {
         id: allocateClipId(),
         mediaId: media.id,
+        mediaPath: media.path,
         fileName: media.fileName,
         sourceStartSec: startSec,
         sourceEndSec: endSec,
-        sourceDurationSec: media.durationSec,
-        fps: media.fps,
       };
 
       set((state) => {
@@ -334,6 +367,13 @@ export const useTimelineStore = create<TimelineStoreState>()(
       if (clips.length === 0) {
         set((state) => {
           state.exportError = "타임라인에 저장할 클립이 없습니다.";
+        });
+        return;
+      }
+      if (clips.some((clip) => !clip.mediaId)) {
+        set((state) => {
+          state.exportError =
+            "원본 파일이 없는 컷이 있습니다. 원본 파일을 다시 불러오거나 해당 컷을 삭제한 뒤 저장해 주세요.";
         });
         return;
       }

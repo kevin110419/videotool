@@ -102,10 +102,10 @@ export interface ExportCompletedEvent {
 
 export interface TimelineClip {
   id: string;
+  /** 원본 파일이 연결되지 않은 컷은 빈 문자열이다. */
   mediaId: string;
+  mediaPath: string;
   fileName: string;
   sourceStartSec: number;
   sourceEndSec: number;
-  sourceDurationSec: number;
-  fps: number;
 }
