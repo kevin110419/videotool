@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { buildMediaStreamUrl } from "../services/media";
 import { useJobStore } from "../stores/jobStore";
 import { useMediaStore } from "../stores/mediaStore";
@@ -6,6 +13,7 @@ import { findActiveSubtitles, useSubtitleStore } from "../stores/subtitleStore";
 import { useTimelineStore } from "../stores/timelineStore";
 import type { MediaMetadata } from "../types/media";
 import {
+  findAdjacentKeyframe,
   formatDurationMs,
   formatTimecode,
   resolveEffectiveFps,
@@ -29,9 +37,11 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
 
   const currentTime = useMediaStore((s) => s.currentTime);
   const isPlaying = useMediaStore((s) => s.isPlaying);
+  const volume = useMediaStore((s) => s.volume);
   const proxyAttemptStage = useMediaStore((s) => s.proxyAttemptStage);
   const setCurrentTime = useMediaStore((s) => s.setCurrentTime);
   const setIsPlaying = useMediaStore((s) => s.setIsPlaying);
+  const changeVolume = useMediaStore((s) => s.changeVolume);
   const stepFrame = useMediaStore((s) => s.stepFrame);
   const requestProxy = useMediaStore((s) => s.requestProxy);
   const job = useJobStore((s) => s.job);
@@ -93,6 +103,12 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
   useEffect(() => {
     setDecodeError(null);
   }, [media?.id, media?.streamKey]);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.volume = volume / 100;
+    }
+  }, [streamUrl, volume]);
 
   // 클립 선택 등 외부 상태 변경으로 currentTime이 이동했을 때 <video> 위치를 동기화한다.
   useEffect(() => {
@@ -216,7 +232,41 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
     [media, stepFrame, streamUrl],
   );
 
-  // 플레이어 단축키 (Space: 재생/일시정지, ,/.: 이전/다음 프레임)
+  const handleStepKeyframe = useCallback(
+    (direction: number) => {
+      if (!media?.keyframeTimestampsSec.length) {
+        handleStepFrame(direction);
+        return;
+      }
+      const target = findAdjacentKeyframe(
+        media.keyframeTimestampsSec,
+        useMediaStore.getState().currentTime,
+        effectiveFps,
+        direction,
+      );
+      if (target === null) {
+        return;
+      }
+      const video = videoRef.current;
+      if (video && !video.paused) {
+        video.pause();
+      }
+      seekTo(target);
+    },
+    [effectiveFps, handleStepFrame, media, seekTo],
+  );
+
+  const handleSeekSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const input = e.currentTarget.elements[0] as HTMLInputElement;
+    // 형식은 입력 칸의 pattern 속성이 제출 전에 검사한다.
+    const [hours, mins, secs] = input.value.match(/\d{2}/g)!.map(Number);
+    seekTo((hours * 60 + mins) * 60 + secs);
+    input.value = "";
+    input.blur();
+  };
+
+  // 플레이어 단축키 (Space: 재생/일시정지, ,/.: 이전/다음 프레임, ←/→: 이전/다음 키프레임, ↑/↓: 볼륨)
   useEffect(() => {
     if (!media) {
       return;
@@ -229,7 +279,12 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         tag === "INPUT" ||
         tag === "TEXTAREA" ||
         tag === "SELECT" ||
-        target?.isContentEditable
+        target?.isContentEditable ||
+        e.defaultPrevented ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        useTimelineStore.getState().pendingReencodeConfirm !== null
       ) {
         return;
       }
@@ -243,12 +298,26 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
       } else if (e.key === ".") {
         e.preventDefault();
         handleStepFrame(1);
+      } else if (e.shiftKey) {
+        return;
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        handleStepKeyframe(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        handleStepKeyframe(1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        changeVolume(5);
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        changeVolume(-5);
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleStepFrame, media, togglePlayback]);
+  }, [changeVolume, handleStepFrame, handleStepKeyframe, media, togglePlayback]);
 
   const handleVideoError = () => {
     if (!media) {
@@ -277,10 +346,11 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
   };
 
   const controlsDisabled = !media || !streamUrl;
+  const keyframeStepDisabled = !media?.keyframeTimestampsSec.length;
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-zinc-800 bg-black">
+      <div className="relative aspect-video max-h-[calc((100dvh-27rem)*0.55)] w-full overflow-hidden rounded-lg border border-zinc-800 bg-black">
         {media && streamUrl ? (
           <video
             key={media.streamKey}
@@ -389,7 +459,15 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => handleStepKeyframe(-1)}
+            disabled={keyframeStepDisabled}
+            className="min-h-8 min-w-8 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            이전 키프레임
+          </button>
           <button
             type="button"
             onClick={() => handleStepFrame(-1)}
@@ -415,6 +493,35 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
           >
             다음 프레임
           </button>
+          <button
+            type="button"
+            onClick={() => handleStepKeyframe(1)}
+            disabled={keyframeStepDisabled}
+            className="min-h-8 min-w-8 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            다음 키프레임
+          </button>
+          <form onSubmit={handleSeekSubmit} className="flex items-center gap-1">
+            <input
+              type="text"
+              required
+              disabled={!media}
+              inputMode="numeric"
+              maxLength={8}
+              pattern="[0-9]{2}:?[0-5][0-9]:?[0-5][0-9]"
+              title="HHMMSS 형식으로 입력합니다. 예: 013000"
+              placeholder="HHMMSS"
+              aria-label="이동할 시간 (HHMMSS)"
+              className="min-h-8 w-20 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 font-mono text-xs text-zinc-100 focus:border-blue-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+            />
+            <button
+              type="submit"
+              disabled={!media}
+              className="min-h-8 min-w-8 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              이동
+            </button>
+          </form>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums text-zinc-200">
@@ -427,6 +534,13 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
           </span>
           <span className="text-zinc-400" data-testid="frame-counter">
             F {currentFrame} / {totalFrames}
+          </span>
+          <span
+            className="text-zinc-400"
+            data-testid="volume-readout"
+            title="위/아래 방향키로 조절합니다."
+          >
+            볼륨 {volume}%
           </span>
         </div>
       </div>

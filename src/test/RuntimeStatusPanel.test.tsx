@@ -1,7 +1,10 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RuntimeStatusPanel } from "../components/RuntimeStatusPanel";
+import {
+  RuntimeFallbackNotice,
+  RuntimeStatusPanel,
+} from "../components/RuntimeStatusPanel";
 import { useRuntimeStore } from "../stores/runtimeStore";
 import type { FallbackEvent, RuntimeStatusSnapshot } from "../types/runtime";
 
@@ -128,7 +131,7 @@ describe("RuntimeStatusPanel", () => {
       return Promise.resolve({ ok: true, data: null });
     });
 
-    render(<RuntimeStatusPanel />);
+    render(<RuntimeFallbackNotice />);
 
     await waitFor(() => {
       expect(fallbackListener).not.toBeNull();
@@ -174,7 +177,7 @@ describe("RuntimeStatusPanel", () => {
       return Promise.resolve({ ok: true, data: null });
     });
 
-    render(<RuntimeStatusPanel />);
+    render(<RuntimeFallbackNotice />);
 
     await waitFor(() => {
       expect(fallbackListener).not.toBeNull();

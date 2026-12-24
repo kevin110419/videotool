@@ -25,6 +25,8 @@ export interface MediaStoreState {
   activeMediaId: string | null;
   currentTime: number;
   isPlaying: boolean;
+  /** 미리보기 볼륨(0~100) */
+  volume: number;
   loadingFiles: boolean;
   ffmpegAvailable: boolean | null;
   downloadingFfmpeg: boolean;
@@ -49,6 +51,7 @@ export interface MediaStoreState {
   ) => Promise<void>;
   setCurrentTime: (timeSec: number) => void;
   setIsPlaying: (playing: boolean) => void;
+  changeVolume: (delta: number) => void;
   stepFrame: (deltaFrames: number) => number;
   clearError: () => void;
 }
@@ -59,6 +62,7 @@ export const useMediaStore = create<MediaStoreState>()(
     activeMediaId: null,
     currentTime: 0,
     isPlaying: false,
+    volume: 100,
     loadingFiles: false,
     ffmpegAvailable: null,
     downloadingFfmpeg: false,
@@ -404,6 +408,11 @@ export const useMediaStore = create<MediaStoreState>()(
     setIsPlaying: (playing) =>
       set((state) => {
         state.isPlaying = playing;
+      }),
+
+    changeVolume: (delta) =>
+      set((state) => {
+        state.volume = Math.max(0, Math.min(100, state.volume + delta));
       }),
 
     stepFrame: (deltaFrames) => {

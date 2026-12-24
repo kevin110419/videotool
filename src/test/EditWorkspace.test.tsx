@@ -248,6 +248,95 @@ describe("EditWorkspace", () => {
     pauseSpy.mockRestore();
   });
 
+  describe("with a loaded video", () => {
+    const time = () => useMediaStore.getState().currentTime;
+
+    beforeEach(() => {
+      const media = {
+        ...SAMPLE_MP4,
+        keyframesLoaded: true,
+        keyframeTimestampsSec: [0, 4, 8, 12],
+      };
+      invokeMock.mockImplementation((command: string) =>
+        Promise.resolve({
+          ok: true,
+          data: command === "list_media_items" ? [media] : null,
+        }),
+      );
+      useMediaStore.setState({
+        items: [media],
+        activeMediaId: media.id,
+        volume: 100,
+      });
+      render(<EditWorkspace />);
+    });
+
+    it("moves by keyframe with the buttons and left/right arrows", async () => {
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "다음 키프레임" }));
+      expect(time()).toBeCloseTo(4, 3);
+
+      await user.keyboard("{ArrowRight}");
+      expect(time()).toBeCloseTo(8, 3);
+      await user.keyboard(".{ArrowLeft}");
+      expect(time()).toBeCloseTo(8, 3);
+
+      // 타임라인에 포커스가 있어도 한 번만 이동한다.
+      screen.getByRole("slider", { name: "타임라인 재생 위치" }).focus();
+      await user.keyboard("{ArrowLeft}");
+      expect(time()).toBeCloseTo(4, 3);
+
+      await user.click(screen.getByRole("button", { name: "이전 키프레임" }));
+      expect(time()).toBe(0);
+    });
+
+    it("changes the preview volume with up/down arrows within 0-100", async () => {
+      const user = userEvent.setup();
+      await user.keyboard("{ArrowUp}{ArrowDown}{ArrowDown}");
+      expect(screen.getByTestId("volume-readout")).toHaveTextContent(
+        "볼륨 90%",
+      );
+      expect(document.querySelector("video")?.volume).toBeCloseTo(0.9);
+    });
+
+    it("seeks to a typed HHMMSS time and rejects malformed input", async () => {
+      const user = userEvent.setup();
+      const input = screen.getByRole("textbox", {
+        name: "이동할 시간 (HHMMSS)",
+      });
+
+      await user.type(input, "000130{ArrowLeft}{Enter}");
+      expect(time()).toBe(90);
+      expect(input).toHaveValue("");
+
+      await user.type(input, "00:00:05{Enter}");
+      expect(time()).toBe(5);
+
+      await user.type(input, "000099{Enter}");
+      expect(time()).toBe(5);
+      expect(input).toHaveValue("000099");
+    });
+
+    it("scrubs at one tenth of the speed while Shift is held", () => {
+      const slider = screen.getByRole("slider", { name: "타임라인 재생 위치" });
+      vi.spyOn(slider, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 624, 96),
+      );
+
+      // trackWidth=600, 120초 -> 1px는 0.2초
+      fireEvent.pointerDown(slider, { clientX: 312, pointerId: 1 });
+      expect(time()).toBeCloseTo(60, 6);
+      fireEvent.pointerUp(slider, { clientX: 362, pointerId: 1, shiftKey: true });
+      expect(time()).toBeCloseTo(61, 6);
+
+      // Shift를 누른 채 다른 곳을 잡아도 재생 위치가 튀지 않는다.
+      fireEvent.pointerDown(slider, { clientX: 112, pointerId: 1, shiftKey: true });
+      expect(time()).toBeCloseTo(61, 6);
+      fireEvent.pointerUp(slider, { clientX: 62, pointerId: 1, shiftKey: true });
+      expect(time()).toBeCloseTo(60, 6);
+    });
+  });
+
   it("handles drag-and-drop and auto-switches to lightweight proxy when ready", async () => {
     invokeMock.mockImplementation((command: string) => {
       if (command === "list_media_items") {

@@ -194,13 +194,13 @@ export function EditWorkspace() {
       onDrop={(e) => {
         e.preventDefault();
       }}
-      className={`relative flex flex-col gap-4 rounded-xl border bg-zinc-900/60 p-5 transition-colors ${
+      className={`relative flex flex-1 flex-col gap-3 rounded-xl border bg-zinc-900/60 p-4 transition-colors ${
         isDragOver
           ? "border-blue-500 ring-2 ring-blue-500/40"
           : "border-zinc-800"
       }`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-zinc-50">
             동영상 편집 작업 영역
@@ -210,7 +210,7 @@ export function EditWorkspace() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             onClick={() => void openFileDialog()}
@@ -289,15 +289,12 @@ export function EditWorkspace() {
         </div>
       )}
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(280px,1fr)]">
-        <div className="flex min-w-0 flex-col gap-4">
-          <VideoPlayer media={activeMedia} />
-          <CutTimelinePanel activeMedia={activeMedia} />
-          <SubtitlePanel activeMediaFileName={activeMedia?.fileName ?? null} />
-        </div>
+      <div className="grid shrink-0 grid-cols-[minmax(0,2fr)_minmax(280px,1fr)] gap-4">
+        <VideoPlayer media={activeMedia} />
 
-        <div className="flex min-w-0 flex-col gap-4">
-          <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3.5">
+        {/* 정보 열은 플레이어 열의 높이를 따르고, 넘치는 내용은 열 안에서 스크롤한다. */}
+        <div className="flex flex-col gap-3 overflow-y-auto [contain:size]">
+          <div className="flex min-h-36 flex-1 flex-col rounded-lg border border-zinc-800 bg-zinc-950/70 p-3.5">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-zinc-200">
                 불러온 미디어 ({items.length})
@@ -312,7 +309,7 @@ export function EditWorkspace() {
                 불러온 동영상이 없습니다. 상단 버튼으로 파일을 선택하거나 창에 끌어다 놓으세요.
               </p>
             ) : (
-              <ul className="mt-3 max-h-52 space-y-1.5 overflow-y-auto pr-1">
+              <ul className="mt-3 min-h-0 space-y-1.5 overflow-y-auto pr-1">
                 {items.map((item) => {
                   const isActive = item.id === activeMedia?.id;
                   const { stem, ext } = splitFileNameExtension(item.fileName);
@@ -366,7 +363,7 @@ export function EditWorkspace() {
             )}
           </div>
 
-          <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3.5">
+          <div className="shrink-0 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3.5">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-xs font-semibold text-zinc-200">
                 미디어 메타데이터
@@ -381,7 +378,7 @@ export function EditWorkspace() {
             </div>
 
             {activeMedia ? (
-              <dl className="mt-3 space-y-2 text-xs">
+              <dl className="mt-3 space-y-1 text-xs">
                 <div className="flex justify-between gap-3">
                   <dt className="shrink-0 text-zinc-400">컨테이너</dt>
                   <dd className="truncate font-mono text-zinc-200">
@@ -469,6 +466,11 @@ export function EditWorkspace() {
             )}
           </div>
         </div>
+      </div>
+
+      <div className="flex flex-[1_0_6rem] flex-col gap-3 overflow-y-auto">
+        <CutTimelinePanel activeMedia={activeMedia} />
+        <SubtitlePanel activeMediaFileName={activeMedia?.fileName ?? null} />
       </div>
 
       <ExportConfirmDialog />
