@@ -23,6 +23,7 @@ pub(crate) fn map_job_error<T: serde::Serialize>(err: JobError) -> IpcResponse<T
         JobError::AlreadyRunning { .. } => "JOB_ALREADY_RUNNING",
         JobError::AiInferenceBusy => "AI_INFERENCE_BUSY",
         JobError::NoActiveJob => "JOB_NOT_ACTIVE",
+        JobError::NotPausable => "JOB_NOT_PAUSABLE",
         JobError::Cancelled => "JOB_CANCELLED",
         JobError::TempIo { .. } => "JOB_TEMP_IO_FAILED",
         JobError::Subprocess(_) => "JOB_SUBPROCESS_FAILED",
@@ -34,6 +35,14 @@ pub(crate) fn map_job_error<T: serde::Serialize>(err: JobError) -> IpcResponse<T
 #[tauri::command]
 pub fn get_current_job(state: State<'_, AppState>) -> IpcResponse<Option<JobSnapshot>> {
     IpcResponse::ok(state.job_runner.current_snapshot())
+}
+
+#[tauri::command]
+pub fn set_download_paused(paused: bool, state: State<'_, AppState>) -> IpcResponse<bool> {
+    match state.job_runner.set_download_paused(paused) {
+        Ok(()) => IpcResponse::ok(paused),
+        Err(err) => map_job_error(err),
+    }
 }
 
 #[tauri::command]

@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod jobs;
 pub mod media;
 pub mod project;
@@ -6,7 +7,7 @@ pub mod stt;
 pub mod subtitle;
 pub mod translate;
 
-use crate::config::{load_or_init_config, AppConfig};
+use crate::config::{load_or_init_config, update_config, AppConfig, VadConfig, WhisperConfig};
 use crate::AppState;
 use serde::Serialize;
 use tauri::State;
@@ -63,6 +64,7 @@ pub struct AppBootstrap {
     pub config_path: String,
     pub db_schema_version: i64,
     pub config: AppConfig,
+    pub default_config: AppConfig,
     pub config_recovered: bool,
     pub config_recovery_notes: Vec<String>,
 }
@@ -88,6 +90,7 @@ pub fn get_app_bootstrap(state: State<'_, AppState>) -> IpcResponse<AppBootstrap
         config_path: state.paths.config_file.to_string_lossy().into_owned(),
         db_schema_version,
         config: config_state.config.clone(),
+        default_config: AppConfig::default(),
         config_recovered: config_state.recovered,
         config_recovery_notes: config_state.recovery_notes.clone(),
     })
@@ -97,6 +100,7 @@ pub fn get_app_bootstrap(state: State<'_, AppState>) -> IpcResponse<AppBootstrap
 pub fn reload_config(state: State<'_, AppState>) -> IpcResponse<AppBootstrap> {
     match load_or_init_config(&state.paths.config_file) {
         Ok(loaded) => {
+            state.runtime.apply_selection(&loaded.config.runtime);
             let mut config_state = state.config.lock().expect("config mutex poisoned");
             *config_state = loaded;
         }
@@ -110,6 +114,25 @@ pub fn reload_config(state: State<'_, AppState>) -> IpcResponse<AppBootstrap> {
     }
 
     get_app_bootstrap(state)
+}
+
+/// 설정 화면의 VAD·Whisper 값을 config.toml에 저장한다. 다음 STT 실행부터 적용된다.
+#[tauri::command]
+pub fn save_stt_settings(
+    vad: VadConfig,
+    whisper: WhisperConfig,
+    state: State<'_, AppState>,
+) -> IpcResponse<AppBootstrap> {
+    match update_config(&state.paths.config_file, |config| {
+        config.vad = vad;
+        config.whisper = whisper;
+    }) {
+        Ok(saved) => {
+            *state.config.lock().expect("config mutex poisoned") = saved;
+            get_app_bootstrap(state)
+        }
+        Err(err) => IpcResponse::err("CONFIG_SAVE_FAILED", err.to_string(), None),
+    }
 }
 
 #[cfg(test)]

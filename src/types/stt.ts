@@ -6,6 +6,7 @@ export interface SttRunResult {
   detectedLanguage: string;
   detectedLanguageLabel: string;
   segments: SubtitleSegment[];
+  vadEnabled: boolean;
   speechWindowsCount: number;
   speechDurationMs: number;
   totalAudioMs: number;

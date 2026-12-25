@@ -1,10 +1,14 @@
 import { useAppStore } from "../stores/appStore";
+import { useAssetOverview } from "../stores/assetStore";
+import { AssetPanel } from "./AssetPanel";
 import { RuntimeStatusPanel } from "./RuntimeStatusPanel";
+import { SttSettingsPanel } from "./SttSettingsPanel";
 
 export function SettingsWorkspace() {
   const bootstrap = useAppStore((s) => s.bootstrap);
   const loading = useAppStore((s) => s.loading);
   const reloadConfig = useAppStore((s) => s.reloadConfig);
+  useAssetOverview();
 
   return (
     <div className="flex flex-col gap-4">
@@ -17,7 +21,7 @@ export function SettingsWorkspace() {
             id="runtime-foundation-heading"
             className="text-sm font-semibold text-zinc-200"
           >
-            로컬 환경 및 내장 설정 상태
+            로컬 환경
           </h2>
           <div className="flex items-center gap-2">
             <button
@@ -53,33 +57,19 @@ export function SettingsWorkspace() {
                 {bootstrap.configPath}
               </dd>
             </div>
-            <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
-              <dt className="text-zinc-400">적용된 설정 요약</dt>
-              <dd className="mt-1 font-mono text-zinc-200">
-                VAD threshold={bootstrap.config.vad.threshold}, min_speech_ms=
-                {bootstrap.config.vad.minSpeechMs}, min_silence_ms=
-                {bootstrap.config.vad.minSilenceMs}, pad=
-                {bootstrap.config.vad.speechPadMs}ms, max=
-                {bootstrap.config.vad.maxSpeechS}s / Whisper threads=
-                {bootstrap.config.whisper.threads}, beam=
-                {bootstrap.config.whisper.beamSize}, best_of=
-                {bootstrap.config.whisper.bestOf}, tp=
-                {bootstrap.config.whisper.temperature}, nth=
-                {bootstrap.config.whisper.noSpeechThreshold}, et=
-                {bootstrap.config.whisper.entropyThreshold}
-              </dd>
-            </div>
           </dl>
         ) : (
           <p className="mt-3 text-xs text-zinc-400">
             {loading
               ? "로컬 환경을 초기화하는 중입니다..."
-              : "데스크톱 앱(Tauri) 환경에서 실행 시 로컬 데이터 경로, SQLite DB 및 내장 설정 상태가 표시됩니다."}
+              : "데스크톱 앱(Tauri) 환경에서 실행 시 로컬 데이터 경로와 SQLite DB 상태가 표시됩니다."}
           </p>
         )}
       </section>
 
+      <SttSettingsPanel />
       <RuntimeStatusPanel />
+      <AssetPanel />
     </div>
   );
 }

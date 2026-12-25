@@ -114,7 +114,7 @@ pub async fn ensure_ffmpeg_runtime(
         app: app.clone(),
         channel: on_event,
     });
-    let runtimes_dir = state.paths.runtimes_dir.clone();
+    let paths = state.paths.clone();
 
     let result = state.job_runner.start_job(
         "FFmpeg / FFprobe 온디맨드 다운로드",
@@ -123,8 +123,7 @@ pub async fn ensure_ffmpeg_runtime(
         move |ctx| {
             Box::pin(async move {
                 let installed =
-                    downloader::download_and_install_ffmpeg_with_job(&ctx, &runtimes_dir, &source)
-                        .await?;
+                    downloader::download_and_install_ffmpeg_with_job(&ctx, &paths, &source).await?;
                 let _ = app.emit(
                     FFMPEG_READY_EVENT,
                     FfmpegStatus {

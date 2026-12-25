@@ -1,7 +1,12 @@
 import { useEffect } from "react";
 import { subscribeRuntimeFallback } from "../services/runtime";
 import { useRuntimeStore } from "../stores/runtimeStore";
-import type { BackendFailureKind, BackendKind } from "../types/runtime";
+import type {
+  BackendFailureKind,
+  BackendKind,
+  RuntimeStatusSnapshot,
+} from "../types/runtime";
+import { SELECT_CLASS } from "./SttOptions";
 
 const BACKEND_LABELS: Record<BackendKind, string> = {
   cuda: "CUDA (NVIDIA)",
@@ -20,16 +25,6 @@ const FAILURE_LABELS: Record<BackendFailureKind, string> = {
 
 function formatGiB(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GiB`;
-}
-
-function formatSize(bytes: number): string {
-  if (bytes >= 1024 * 1024 * 1024) {
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
-  }
-  if (bytes >= 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-  }
-  return `${Math.max(1, Math.round(bytes / 1024))} KiB`;
 }
 
 /** GPU 실행 실패를 어느 탭에서든 알 수 있도록 설정 탭 밖에 항상 표시한다. */
@@ -104,6 +99,100 @@ export function RuntimeFallbackNotice() {
   );
 }
 
+function RuntimeSelection({ status }: { status: RuntimeStatusSnapshot }) {
+  const loading = useRuntimeStore((s) => s.loading);
+  const selectRuntime = useRuntimeStore((s) => s.selectRuntime);
+
+  const { availableBackends, recommendedBackend, devices } = status.hardware;
+  const devicesOf = (backend: BackendKind) =>
+    devices.filter((device) => device.backend === backend);
+  const selected = status.selectedBackend ?? null;
+  const unavailable = selected !== null && !availableBackends.includes(selected);
+  const effective =
+    selected === null || unavailable ? recommendedBackend : selected;
+  const gpus = devicesOf(effective);
+  const gpu = gpus.find((device) => device.name === status.selectedGpu);
+  const cpuOnly = status.cpuOnly
+    .filter((engine) => engine.backend === effective)
+    .map((engine) => (engine.component === "whisper" ? "STT" : "자막 번역"));
+
+  const changeBackend = (backend: BackendKind | null) => {
+    const keepsGpu = devicesOf(backend ?? recommendedBackend).some(
+      (device) => device.name === gpu?.name,
+    );
+    void selectRuntime(backend, keepsGpu && gpu ? gpu.name : null);
+  };
+
+  return (
+    <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="space-y-1.5">
+          <span className="block text-zinc-400">사용할 백엔드</span>
+          <select
+            value={selected ?? ""}
+            disabled={loading}
+            onChange={(e) =>
+              changeBackend((e.target.value || null) as BackendKind | null)
+            }
+            className={SELECT_CLASS}
+          >
+            <option value="">
+              자동 (권장: {BACKEND_LABELS[recommendedBackend]})
+            </option>
+            {availableBackends.map((backend) => (
+              <option key={backend} value={backend}>
+                {BACKEND_LABELS[backend]}
+              </option>
+            ))}
+            {unavailable && (
+              <option value={selected}>
+                {BACKEND_LABELS[selected]} - 이 PC에서 사용할 수 없음
+              </option>
+            )}
+          </select>
+        </label>
+        <label className="space-y-1.5">
+          <span className="block text-zinc-400">사용할 GPU</span>
+          <select
+            value={gpu?.name ?? ""}
+            disabled={loading || gpus.length === 0}
+            onChange={(e) =>
+              void selectRuntime(selected, e.target.value || null)
+            }
+            className={SELECT_CLASS}
+          >
+            <option value="">
+              {effective === "cpu" ? "GPU를 사용하지 않음" : "자동"}
+            </option>
+            {gpus.map((device) => (
+              <option key={device.name} value={device.name}>
+                {device.name}
+                {device.integrated ? " (내장)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <p className="mt-2 text-zinc-400">
+        STT와 자막 번역에 적용되며, 실행 중인 작업에는 다음 실행부터 적용됩니다.
+      </p>
+      {effective === "cuda" &&
+        status.hardware.os === "windows" &&
+        !cpuOnly.includes("STT") && (
+          <p className="mt-1 text-zinc-400">
+            STT는 같은 GPU에서 앱에 포함된 Vulkan 실행 파일로 실행됩니다.
+          </p>
+        )}
+      {cpuOnly.length > 0 && (
+        <p className="mt-1 text-amber-300">
+          {BACKEND_LABELS[effective]}용 실행 파일이 없어 {cpuOnly.join(", ")}{" "}
+          기능은 CPU로 실행됩니다.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function RuntimeStatusPanel() {
   const status = useRuntimeStore((s) => s.status);
   const loading = useRuntimeStore((s) => s.loading);
@@ -122,7 +211,7 @@ export function RuntimeStatusPanel() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-sm font-semibold text-zinc-200">
-            하드웨어 가속 백엔드 및 온디맨드 자산 상태
+            하드웨어 가속 백엔드
           </h2>
           <p className="mt-1 text-xs text-zinc-400">
             AI 기능 최초 실행 시 시스템 환경에 맞는 백엔드 런타임과 기본 모델만 자동으로 다운로드하며, GPU 실행 실패 시 CPU로 자동 전환합니다.
@@ -151,6 +240,7 @@ export function RuntimeStatusPanel() {
 
       {status ? (
         <div className="mt-4 space-y-4">
+          <RuntimeSelection status={status} />
           <dl className="grid gap-3 text-xs sm:grid-cols-2">
             <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
               <dt className="text-zinc-400">활성 / 권장 백엔드</dt>
@@ -203,31 +293,6 @@ export function RuntimeStatusPanel() {
                 {status.hardware.availableBackends
                   .map((backend) => BACKEND_LABELS[backend])
                   .join(" · ")}
-              </dd>
-            </div>
-
-            <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
-              <dt className="text-zinc-400">
-                설치된 온디맨드 자산 ({status.installedAssets.length}건 · 오프라인 준비)
-              </dt>
-              <dd className="mt-1 text-zinc-200">
-                {status.installedAssets.length > 0 ? (
-                  <ul className="space-y-1 font-mono text-[11px]">
-                    {status.installedAssets.map((asset) => (
-                      <li key={asset.assetId} className="truncate">
-                        {asset.assetId} ({asset.version},{" "}
-                        {formatSize(asset.sizeBytes)})
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <span className="text-zinc-400">
-                    설치된 런타임/모델 없음 (AI 기능 최초 실행 시 필요 파일만 다운로드)
-                  </span>
-                )}
-              </dd>
-              <dd className="mt-1.5 truncate font-mono text-[11px] text-zinc-500">
-                카탈로그 소스: {status.manifestSource}
               </dd>
             </div>
           </dl>

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -6,7 +6,11 @@ import {
   RuntimeStatusPanel,
 } from "../components/RuntimeStatusPanel";
 import { useRuntimeStore } from "../stores/runtimeStore";
-import type { FallbackEvent, RuntimeStatusSnapshot } from "../types/runtime";
+import type {
+  BackendKind,
+  FallbackEvent,
+  RuntimeStatusSnapshot,
+} from "../types/runtime";
 
 const invokeMock = vi.fn();
 let fallbackListener: ((event: { payload: FallbackEvent }) => void) | null =
@@ -62,24 +66,30 @@ const BASE_STATUS: RuntimeStatusSnapshot = {
     recommendedBackend: "cuda",
     selectionReason:
       "NVIDIA GPU와 CUDA 드라이버(nvcuda.dll)가 감지되어 CUDA 백엔드를 권장합니다.",
+    devices: [
+      {
+        backend: "cuda",
+        name: "NVIDIA GeForce RTX 4070",
+        index: 0,
+        integrated: false,
+      },
+      {
+        backend: "vulkan",
+        name: "AMD Radeon Graphics",
+        index: 0,
+        integrated: true,
+      },
+      {
+        backend: "vulkan",
+        name: "NVIDIA GeForce RTX 4070",
+        index: 1,
+        integrated: false,
+      },
+    ],
   },
   activeBackend: "cuda",
-  installedAssets: [
-    {
-      assetId: "whisper-cuda-windows-x86_64",
-      kind: "runtime",
-      component: "whisper",
-      backend: "cuda",
-      version: "1.7.4",
-      sha256: "a".repeat(64),
-      sizeBytes: 42 * 1024 * 1024,
-      installDir: "C:\\Users\\test\\AppData\\Local\\videotool\\runtimes\\whisper\\cuda",
-      entrypointPath:
-        "C:\\Users\\test\\AppData\\Local\\videotool\\runtimes\\whisper\\cuda\\whisper-cli.exe",
-      installedAt: "2026-12-19T12:00:00Z",
-    },
-  ],
   manifestSource: "built-in",
+  cpuOnly: [{ component: "whisper", backend: "vulkan" }],
 };
 
 describe("RuntimeStatusPanel", () => {
@@ -98,7 +108,7 @@ describe("RuntimeStatusPanel", () => {
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   });
 
-  it("renders detected hardware, recommended backend, and installed offline assets", async () => {
+  it("renders detected hardware and recommended backend", async () => {
     invokeMock.mockImplementation((command: string) => {
       if (command === "get_runtime_status") {
         return Promise.resolve({ ok: true, data: BASE_STATUS });
@@ -109,14 +119,69 @@ describe("RuntimeStatusPanel", () => {
     render(<RuntimeStatusPanel />);
 
     await waitFor(() => {
-      expect(screen.getByText(/NVIDIA GeForce RTX 4070/)).toBeInTheDocument();
+      expect(
+        screen.getByText(/NVIDIA GeForce RTX 4070/, { selector: "li" }),
+      ).toBeInTheDocument();
     });
 
     expect(screen.getByText(/AMD Ryzen 7 7800X3D/)).toBeInTheDocument();
-    expect(screen.getByText("CUDA (NVIDIA)")).toBeInTheDocument();
     expect(
-      screen.getByText(/whisper-cuda-windows-x86_64/),
+      screen.getByText("CUDA (NVIDIA)", { selector: "dd" }),
     ).toBeInTheDocument();
+  });
+
+  it("lets the user pick a backend and one of the GPUs that backend can use", async () => {
+    const user = userEvent.setup();
+    invokeMock.mockImplementation(
+      (
+        command: string,
+        args?: { backend: BackendKind | null; gpu: string | null },
+      ) =>
+        Promise.resolve({
+          ok: true,
+          data:
+            command === "set_runtime_selection"
+              ? {
+                  ...BASE_STATUS,
+                  activeBackend: args?.backend ?? "cuda",
+                  selectedBackend: args?.backend ?? undefined,
+                  selectedGpu: args?.gpu ?? undefined,
+                }
+              : BASE_STATUS,
+        }),
+    );
+
+    render(<RuntimeStatusPanel />);
+    const backend = await screen.findByLabelText("사용할 백엔드");
+    const gpu = screen.getByLabelText("사용할 GPU");
+    const lastSelection = () =>
+      invokeMock.mock.calls
+        .filter(([command]) => command === "set_runtime_selection")
+        .at(-1)?.[1];
+
+    expect(backend).toHaveDisplayValue("자동 (권장: CUDA (NVIDIA))");
+    expect(
+      screen.getByText(/앱에 포함된 Vulkan 실행 파일로 실행됩니다/),
+    ).toBeInTheDocument();
+    expect(within(gpu).queryByText(/AMD Radeon/)).not.toBeInTheDocument();
+
+    await user.selectOptions(gpu, "NVIDIA GeForce RTX 4070");
+    await user.selectOptions(backend, "vulkan");
+    expect(lastSelection()).toEqual({
+      backend: "vulkan",
+      gpu: "NVIDIA GeForce RTX 4070",
+    });
+    expect(screen.getByText(/STT 기능은 CPU로 실행됩니다/)).toBeInTheDocument();
+
+    await user.selectOptions(gpu, "AMD Radeon Graphics");
+    expect(gpu).toHaveDisplayValue("AMD Radeon Graphics (내장)");
+
+    // CUDA에서 쓸 수 없는 GPU는 자동 선택으로 되돌린다.
+    await user.selectOptions(backend, "cuda");
+    expect(lastSelection()).toEqual({ backend: "cuda", gpu: null });
+
+    await user.selectOptions(backend, "cpu");
+    expect(gpu).toBeDisabled();
   });
 
   it("displays CPU fallback alert with cause details and allows dismissal", async () => {
@@ -203,14 +268,16 @@ describe("RuntimeStatusPanel", () => {
   });
 
   it.each([
-    { failureKind: "runtime_missing" as const, activeBackend: "cuda" },
-    { failureKind: "vram_oom" as const, activeBackend: "cpu" },
-  ])(
-    "shows $activeBackend as the active backend after $failureKind",
-    ({ failureKind, activeBackend }) => {
+    { failureKind: "runtime_missing", fromBackend: "cuda", activeBackend: "cuda" },
+    { failureKind: "vram_oom", fromBackend: "cuda", activeBackend: "cpu" },
+    // STT만 Vulkan으로 실행하다 실패한 경우
+    { failureKind: "vram_oom", fromBackend: "vulkan", activeBackend: "cuda" },
+  ] as const)(
+    "shows $activeBackend as the active backend after $failureKind on $fromBackend",
+    ({ failureKind, fromBackend, activeBackend }) => {
       useRuntimeStore.setState({ status: BASE_STATUS });
       useRuntimeStore.getState().applyFallbackEvent({
-        fromBackend: "cuda",
+        fromBackend,
         toBackend: "cpu",
         failureKind,
         userMessage: "",

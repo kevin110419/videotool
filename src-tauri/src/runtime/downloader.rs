@@ -1,23 +1,25 @@
 use crate::db::Database;
 use crate::jobs::JobContext;
-use crate::paths::AppPaths;
+use crate::paths::{canonical_local_path, AppPaths};
 use crate::runtime::hardware::{BackendKind, TargetArch, TargetOs};
 use crate::runtime::inventory::{
     find_installed_asset, get_installed_asset, upsert_installed_asset, InstalledAsset,
 };
 use crate::runtime::manifest::{
-    load_manifest, match_asset, validate_relative_path, ArchiveFormat, ManifestAsset,
-    ManifestSource, RuntimeComponent,
+    load_manifest, match_asset, validate_relative_path, ArchiveFormat, AssetRef, ManifestAsset,
+    ManifestCatalog, ManifestSource, RuntimeComponent,
 };
-use crate::runtime::RuntimeError;
+use crate::runtime::{format_bytes, RuntimeError};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tar::Archive;
 use tokio::io::AsyncWriteExt;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zip::ZipArchive;
 
@@ -53,21 +55,23 @@ pub fn resolve_install_dir(paths: &AppPaths, asset: &ManifestAsset) -> PathBuf {
 /// 이미 설치되어 디스크에 존재하는 자산이 있으면 네트워크 접근 없이 즉시 반환한다.
 pub fn lookup_offline_installed_asset(
     db: &Database,
-    component: RuntimeComponent,
-    backend: Option<BackendKind>,
+    asset: AssetRef<'_>,
 ) -> Result<Option<InstalledAsset>, RuntimeError> {
-    let query_backend = if component.is_backend_specific() {
-        Some(backend.unwrap_or(BackendKind::Cpu))
-    } else {
-        None
-    };
+    let record = match asset {
+        AssetRef::Runtime(component, backend) => find_installed_asset(db, component, Some(backend)),
+        AssetRef::Model(id) => get_installed_asset(db, id),
+    }?;
+    Ok(record.filter(InstalledAsset::exists_on_disk))
+}
 
-    if let Some(record) = find_installed_asset(db, component, query_backend)? {
-        if record.exists_on_disk() {
-            return Ok(Some(record));
-        }
-    }
-    Ok(None)
+pub fn http_client() -> Result<reqwest::Client, RuntimeError> {
+    reqwest::Client::builder()
+        .user_agent(concat!("videotool/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(20))
+        // 연결이 끊겨도 오류가 오지 않는 경우에 멈춰 있지 않게 한다.
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|err| RuntimeError::Network(err.to_string()))
 }
 
 /// 온디맨드 자산 준비: 로컬 인벤토리 확인(오프라인 즉시 로드) → 매니페스트 매칭 → 스트리밍 다운로드 → SHA-256 검증 → 압축 해제 → 원자적 배치 → SQLite 기록.
@@ -75,14 +79,13 @@ pub async fn ensure_asset_installed(
     paths: &AppPaths,
     db: &Database,
     manifest_source: &ManifestSource,
-    component: RuntimeComponent,
-    backend: Option<BackendKind>,
+    wanted: AssetRef<'_>,
     ctx: &JobContext,
 ) -> Result<EnsureAssetOutcome, RuntimeError> {
     ctx.check_cancelled()?;
     ctx.report_progress(2, "로컬 설치 인벤토리를 확인하는 중...");
 
-    if let Some(installed) = lookup_offline_installed_asset(db, component, backend)? {
+    if let Some(installed) = lookup_offline_installed_asset(db, wanted)? {
         ctx.report_progress(100, "이미 설치된 자산을 오프라인에서 로드했습니다.");
         return Ok(EnsureAssetOutcome {
             asset: installed,
@@ -90,37 +93,53 @@ pub async fn ensure_asset_installed(
         });
     }
 
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("videotool/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|err| RuntimeError::Network(err.to_string()))?;
-
+    let client = http_client()?;
     ctx.report_progress(5, "원격 자산 카탈로그(manifest.json)를 불러오는 중...");
     let catalog = load_manifest(manifest_source, &client, ctx.cancel_token()).await?;
 
-    let os = TargetOs::current();
-    let arch = TargetArch::current();
-    let asset = match_asset(&catalog, component, os, arch, backend)
-        .ok_or_else(|| RuntimeError::AssetNotFound {
-            component: component.as_str().to_string(),
-            os: os.as_str().to_string(),
-            arch: arch.as_str().to_string(),
-            backend: backend.map(|b| b.as_str().to_string()),
-        })?
-        .clone();
-
-    // 매니페스트의 동일 자산 ID가 이미 설치되어 있고 해시와 파일이 유효하면 재다운로드하지 않는다.
-    if let Some(existing) = get_installed_asset(db, &asset.id)? {
-        if existing.sha256.eq_ignore_ascii_case(&asset.sha256) && existing.exists_on_disk() {
-            ctx.report_progress(100, "이미 설치된 자산을 확인했습니다.");
-            return Ok(EnsureAssetOutcome {
-                asset: existing,
-                already_installed: true,
-            });
+    let asset = match wanted {
+        AssetRef::Runtime(component, backend) => {
+            let os = TargetOs::current();
+            let arch = TargetArch::current();
+            match_asset(&catalog, component, os, arch, Some(backend)).ok_or_else(|| {
+                RuntimeError::AssetNotFound {
+                    component: component.as_str().to_string(),
+                    os: os.as_str().to_string(),
+                    arch: arch.as_str().to_string(),
+                    backend: Some(backend.as_str().to_string()),
+                }
+            })?
         }
-    }
+        AssetRef::Model(id) => find_by_id(&catalog, id)?,
+    };
 
-    install_manifest_asset(paths, db, &client, &asset, ctx).await
+    install_manifest_asset(paths, db, &client, asset, ctx).await
+}
+
+/// 자산 하나를 카탈로그의 버전으로 설치한다. 이미 설치되어 있으면 교체한다.
+pub async fn install_asset(
+    paths: &AppPaths,
+    db: &Database,
+    manifest_source: &ManifestSource,
+    asset_id: &str,
+    ctx: &JobContext,
+) -> Result<EnsureAssetOutcome, RuntimeError> {
+    let client = http_client()?;
+    ctx.report_progress(5, "원격 자산 카탈로그(manifest.json)를 불러오는 중...");
+    let catalog = load_manifest(manifest_source, &client, ctx.cancel_token()).await?;
+    let asset = find_by_id(&catalog, asset_id)?;
+    install_manifest_asset(paths, db, &client, asset, ctx).await
+}
+
+fn find_by_id<'a>(
+    catalog: &'a ManifestCatalog,
+    id: &str,
+) -> Result<&'a ManifestAsset, RuntimeError> {
+    catalog
+        .assets
+        .iter()
+        .find(|asset| asset.id == id)
+        .ok_or_else(|| RuntimeError::UnknownAsset(id.to_string()))
 }
 
 pub async fn install_manifest_asset(
@@ -132,29 +151,56 @@ pub async fn install_manifest_asset(
 ) -> Result<EnsureAssetOutcome, RuntimeError> {
     ctx.check_cancelled()?;
 
-    let temp_dir = ctx.temp_dir();
-    fs::create_dir_all(temp_dir).map_err(|source| RuntimeError::Io {
-        path: temp_dir.to_path_buf(),
-        source,
-    })?;
+    let archives: Vec<(&str, &str, u64, ArchiveFormat)> = std::iter::once((
+        asset.url.as_str(),
+        asset.sha256.as_str(),
+        asset.size_bytes,
+        asset.archive_format,
+    ))
+    .chain(asset.companion_archives.iter().map(|companion| {
+        (
+            companion.url.as_str(),
+            companion.sha256.as_str(),
+            companion.size_bytes,
+            companion.archive_format,
+        )
+    }))
+    .collect();
 
-    let part_path = temp_dir.join(format!("{}.part", asset.id));
-    ctx.register_temp_path(part_path.clone());
+    let required = archives
+        .iter()
+        .map(|(_, sha256, size, format)| {
+            let received = file_len(&part_path(paths, sha256));
+            // shortcut: 압축을 푼 크기는 카탈로그에 없어 압축 파일의 2배로 계산한다. 크기 항목이 추가되면 교체한다.
+            let unpacked = if *format == ArchiveFormat::Raw {
+                0
+            } else {
+                size * 2
+            };
+            size.saturating_sub(received) + unpacked
+        })
+        .sum();
+    ensure_free_space(&paths.root, required)?;
 
-    ctx.report_progress(8, format!("'{}' 다운로드를 시작합니다...", asset.id));
-    let (downloaded_bytes, actual_sha256) =
-        stream_download_and_hash(client, &asset.url, asset.size_bytes, &part_path, ctx).await?;
-
-    ctx.check_cancelled()?;
-    ctx.report_progress(88, "SHA-256 무결성을 검증하는 중...");
-
-    if !actual_sha256.eq_ignore_ascii_case(&asset.sha256) {
-        let _ = fs::remove_file(&part_path);
-        return Err(RuntimeError::ChecksumMismatch {
-            expected: asset.sha256.to_ascii_lowercase(),
-            actual: actual_sha256,
-        });
+    // 이어받을 때 이미 받은 파일을 다시 받지 않도록, 전부 받은 다음에 압축을 푼다.
+    let mut parts = Vec::new();
+    let span = 77 / archives.len() as u8;
+    for (index, (url, sha256, size, _)) in archives.iter().enumerate() {
+        let start = 8 + span * index as u8;
+        parts.push(
+            download_verified(
+                client,
+                paths,
+                url,
+                sha256,
+                *size,
+                (start, start + span),
+                ctx,
+            )
+            .await?,
+        );
     }
+    let total_downloaded_bytes = parts.iter().map(|part| file_len(part)).sum();
 
     ctx.check_cancelled()?;
     ctx.report_progress(92, "자산 압축 해제 및 원자적 배치를 수행하는 중...");
@@ -177,69 +223,21 @@ pub async fn install_manifest_asset(
     })?;
     ctx.register_temp_path(staging_dir.clone());
 
-    let extract_part = part_path.clone();
-    let extract_staging = staging_dir.clone();
-    let archive_format = asset.archive_format;
-    let raw_file_name = asset
-        .entrypoint
-        .clone()
-        .unwrap_or_else(|| format!("{}.bin", asset.id));
-
-    tokio::task::spawn_blocking(move || {
-        stage_downloaded_payload(
-            &extract_part,
-            &extract_staging,
-            archive_format,
-            &raw_file_name,
-        )
-    })
-    .await
-    .map_err(|err| RuntimeError::Archive(format!("압축 해제 스레드 실패: {err}")))??;
-
-    // 동반 런타임 아카이브(예: CUDA cudart/cublas DLL)가 있으면 SHA-256 검증 후 동일 스테이징 경로에 병합 추출한다.
-    let mut total_downloaded_bytes = downloaded_bytes;
-    for (idx, companion) in asset.companion_archives.iter().enumerate() {
+    for (index, (part, (_, _, _, format))) in parts.iter().zip(&archives).enumerate() {
         ctx.check_cancelled()?;
-        let comp_part = temp_dir.join(format!("{}.companion-{idx}.part", asset.id));
-        ctx.register_temp_path(comp_part.clone());
-        ctx.report_progress(
-            93,
-            format!("'{}' 동반 런타임({})을 다운로드하는 중...", asset.id, idx + 1),
-        );
-        let (comp_bytes, comp_sha) = stream_download_and_hash(
-            client,
-            &companion.url,
-            companion.size_bytes,
-            &comp_part,
-            ctx,
-        )
-        .await?;
-
-        if !comp_sha.eq_ignore_ascii_case(&companion.sha256) {
-            let _ = fs::remove_file(&comp_part);
-            return Err(RuntimeError::ChecksumMismatch {
-                expected: companion.sha256.to_ascii_lowercase(),
-                actual: comp_sha,
-            });
-        }
-
-        let comp_part_extract = comp_part.clone();
-        let comp_staging = staging_dir.clone();
-        let comp_format = companion.archive_format;
-        let comp_raw_name = format!("{}.companion-{idx}.bin", asset.id);
+        let part = part.clone();
+        let staging = staging_dir.clone();
+        let format = *format;
+        let raw_file_name = asset
+            .entrypoint
+            .clone()
+            .filter(|_| index == 0)
+            .unwrap_or_else(|| format!("{}.{index}.bin", asset.id));
         tokio::task::spawn_blocking(move || {
-            stage_downloaded_payload(
-                &comp_part_extract,
-                &comp_staging,
-                comp_format,
-                &comp_raw_name,
-            )
+            stage_downloaded_payload(&part, &staging, format, &raw_file_name)
         })
         .await
-        .map_err(|err| RuntimeError::Archive(format!("동반 아카이브 압축 해제 실패: {err}")))??;
-
-        let _ = fs::remove_file(&comp_part);
-        total_downloaded_bytes = total_downloaded_bytes.saturating_add(comp_bytes);
+        .map_err(|err| RuntimeError::Archive(format!("압축 해제 스레드 실패: {err}")))??;
     }
 
     ctx.check_cancelled()?;
@@ -252,11 +250,24 @@ pub async fn install_manifest_asset(
                 "압축 해제 결과에 필수 진입 파일('{entry_rel}')이 없습니다."
             )));
         }
+        // 압축하지 않고 배포되는 실행 파일에는 실행 권한이 없다.
+        #[cfg(unix)]
+        if asset.kind == crate::runtime::manifest::AssetKind::Runtime {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&staged_entry, fs::Permissions::from_mode(0o755)).map_err(
+                |source| RuntimeError::Io {
+                    path: staged_entry.clone(),
+                    source,
+                },
+            )?;
+        }
     }
 
     atomic_replace_dir(&staging_dir, &final_dir)?;
 
-    let _ = fs::remove_file(&part_path);
+    for part in &parts {
+        let _ = fs::remove_file(part);
+    }
 
     let entrypoint_path = asset
         .entrypoint
@@ -270,7 +281,7 @@ pub async fn install_manifest_asset(
         component: asset.component,
         backend: asset.backend,
         version: asset.version.clone(),
-        sha256: actual_sha256,
+        sha256: asset.sha256.clone(),
         size_bytes: total_downloaded_bytes,
         install_dir: final_dir.to_string_lossy().into_owned(),
         entrypoint_path,
@@ -287,91 +298,214 @@ pub async fn install_manifest_asset(
     })
 }
 
-async fn stream_download_and_hash(
-    client: &reqwest::Client,
-    url: &str,
-    expected_size_hint: u64,
-    dest_path: &Path,
-    ctx: &JobContext,
-) -> Result<(u64, String), RuntimeError> {
-    let mut response = tokio::select! {
-        _ = ctx.cancel_token().cancelled() => return Err(RuntimeError::Cancelled),
-        res = client.get(url).send() => res.map_err(|err| RuntimeError::Network(err.to_string()))?,
-    };
+fn part_path(paths: &AppPaths, sha256: &str) -> PathBuf {
+    paths
+        .downloads_dir
+        .join(format!("{}.part", sha256.to_ascii_lowercase()))
+}
 
-    let status = response.status();
-    if !status.is_success() {
-        return Err(RuntimeError::Network(format!(
-            "자산 다운로드 HTTP 오류 ({status}): {url}"
-        )));
+fn file_len(path: &Path) -> u64 {
+    fs::metadata(path).map_or(0, |meta| meta.len())
+}
+
+/// 경로가 있는 디스크의 여유 공간. 확인할 수 없으면 없음을 반환한다.
+pub fn free_space(path: &Path) -> Option<u64> {
+    let path = canonical_local_path(path);
+    sysinfo::Disks::new_with_refreshed_list()
+        .iter()
+        .filter(|disk| path.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().components().count())
+        .map(sysinfo::Disk::available_space)
+}
+
+fn ensure_free_space(path: &Path, required: u64) -> Result<(), RuntimeError> {
+    match free_space(path) {
+        Some(available) if available < required => Err(RuntimeError::InsufficientSpace {
+            required,
+            available,
+        }),
+        _ => Ok(()),
     }
+}
 
-    let total_bytes = response
-        .content_length()
-        .filter(|&len| len > 0)
-        .or_else(|| (expected_size_hint > 0).then_some(expected_size_hint));
+/// 파일 하나를 내려받아 SHA-256을 확인하고 경로를 반환한다. `size`를 모르면 0이다.
+/// 일시정지·취소·네트워크 오류·앱 종료로 멈추면 받던 파일을 남겨 두고 다음 실행에서 이어받는다.
+pub(crate) async fn download_verified(
+    client: &reqwest::Client,
+    paths: &AppPaths,
+    url: &str,
+    sha256: &str,
+    size: u64,
+    progress: (u8, u8),
+    ctx: &JobContext,
+) -> Result<PathBuf, RuntimeError> {
+    fs::create_dir_all(&paths.downloads_dir).map_err(|source| RuntimeError::Io {
+        path: paths.downloads_dir.clone(),
+        source,
+    })?;
+    let part = part_path(paths, sha256);
+    let mut percent = progress.0;
 
-    let mut file = tokio::fs::File::create(dest_path)
-        .await
-        .map_err(|source| RuntimeError::Io {
-            path: dest_path.to_path_buf(),
-            source,
-        })?;
-
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
-    let mut last_percent: u8 = 8;
-
-    loop {
-        let next_chunk = tokio::select! {
-            _ = ctx.cancel_token().cancelled() => {
-                drop(file);
-                let _ = fs::remove_file(dest_path);
-                return Err(RuntimeError::Cancelled);
-            }
-            chunk = response.chunk() => {
-                chunk.map_err(|err| RuntimeError::Network(err.to_string()))?
-            }
-        };
-
-        let Some(bytes) = next_chunk else {
-            break;
-        };
-
-        file.write_all(&bytes)
-            .await
-            .map_err(|source| RuntimeError::Io {
-                path: dest_path.to_path_buf(),
-                source,
-            })?;
-        hasher.update(&bytes);
-        downloaded = downloaded.saturating_add(bytes.len() as u64);
-
-        if let Some(total) = total_bytes {
-            let pct = 8 + ((downloaded.saturating_mul(77)) / total.max(1)).min(77) as u8;
-            if pct > last_percent {
-                last_percent = pct;
+    ctx.set_downloading(true);
+    ctx.report_progress(percent, "다운로드를 시작하는 중...");
+    let received = loop {
+        match receive_remaining(client, url, size, &part, &mut percent, progress, ctx).await {
+            Ok(true) => break Ok(()),
+            Ok(false) => {
                 ctx.report_progress(
-                    pct,
+                    percent,
                     format!(
-                        "다운로드 중... ({:.1} MB / {:.1} MB)",
-                        downloaded as f64 / (1024.0 * 1024.0),
-                        total as f64 / (1024.0 * 1024.0)
+                        "다운로드 일시정지됨 ({} 받음)",
+                        format_bytes(file_len(&part))
                     ),
                 );
+                tokio::select! {
+                    _ = ctx.cancel_token().cancelled() => break Err(RuntimeError::Cancelled),
+                    _ = ctx.wait_download_paused(false) => {}
+                }
             }
+            Err(err) => break Err(err),
+        }
+    };
+    ctx.set_downloading(false);
+    received?;
+
+    ctx.report_progress(progress.1, "SHA-256 무결성을 검증하는 중...");
+    let hash_target = part.clone();
+    let cancel = ctx.cancel_token().clone();
+    let actual = tokio::task::spawn_blocking(move || sha256_file(&hash_target, &cancel))
+        .await
+        .map_err(|err| RuntimeError::Archive(format!("SHA-256 검증 스레드 실패: {err}")))??;
+    if !actual.eq_ignore_ascii_case(sha256) {
+        let _ = fs::remove_file(&part);
+        return Err(RuntimeError::ChecksumMismatch {
+            expected: sha256.to_ascii_lowercase(),
+            actual,
+        });
+    }
+    Ok(part)
+}
+
+/// 받지 않은 부분을 받는다. 끝까지 받으면 `true`, 일시정지하면 `false`를 반환한다.
+async fn receive_remaining(
+    client: &reqwest::Client,
+    url: &str,
+    size: u64,
+    part: &Path,
+    percent: &mut u8,
+    (progress_start, progress_end): (u8, u8),
+    ctx: &JobContext,
+) -> Result<bool, RuntimeError> {
+    let mut received = file_len(part);
+    if received > 0 && received == size {
+        return Ok(true);
+    }
+
+    let paused = ctx.wait_download_paused(true);
+    tokio::pin!(paused);
+
+    let mut request = client.get(url);
+    if received > 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={received}-"));
+    }
+    let mut response = tokio::select! {
+        _ = ctx.cancel_token().cancelled() => return Err(RuntimeError::Cancelled),
+        _ = &mut paused => return Ok(false),
+        res = request.send() => res.map_err(network_error)?,
+    };
+
+    match response.status() {
+        reqwest::StatusCode::PARTIAL_CONTENT => {}
+        // 이미 끝까지 받은 파일이다. 내용이 다르면 SHA-256 검증에서 폐기된다.
+        reqwest::StatusCode::RANGE_NOT_SATISFIABLE if received > 0 => return Ok(true),
+        // 이어받기를 지원하지 않는 서버는 처음부터 다시 보낸다.
+        status if status.is_success() => received = 0,
+        status => {
+            return Err(RuntimeError::Network(format!(
+                "자산 다운로드 HTTP 오류 ({status}): {url}"
+            )));
         }
     }
 
-    file.flush().await.map_err(|source| RuntimeError::Io {
-        path: dest_path.to_path_buf(),
-        source,
-    })?;
-    drop(file);
+    let total = match response.content_length() {
+        Some(remaining) if remaining > 0 => {
+            ensure_free_space(part, remaining)?;
+            received + remaining
+        }
+        _ => size,
+    };
 
-    let digest = hasher.finalize();
-    let hex_hash = bytes_to_hex(&digest);
-    Ok((downloaded, hex_hash))
+    let io_error = |source| RuntimeError::Io {
+        path: part.to_path_buf(),
+        source,
+    };
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(received == 0)
+        .append(received > 0)
+        .open(part)
+        .await
+        .map_err(io_error)?;
+
+    let span = u64::from(progress_end - progress_start);
+    let mut last_reported = None;
+    let outcome = loop {
+        let bytes = tokio::select! {
+            _ = ctx.cancel_token().cancelled() => break Err(RuntimeError::Cancelled),
+            _ = &mut paused => break Ok(false),
+            chunk = response.chunk() => match chunk {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => break Ok(true),
+                Err(err) => break Err(network_error(err)),
+            },
+        };
+        if let Err(source) = file.write_all(&bytes).await {
+            break Err(io_error(source));
+        }
+        received += bytes.len() as u64;
+
+        // 크기가 큰 파일도 진행 중임을 알 수 있도록 0.1% 단위로 알린다.
+        let permille = (received * 1000).checked_div(total).unwrap_or(0).min(1000);
+        if last_reported != Some(permille) {
+            last_reported = Some(permille);
+            *percent = progress_start + (permille * span / 1000) as u8;
+            ctx.report_progress(
+                *percent,
+                format!(
+                    "다운로드 중... ({} / {})",
+                    format_bytes(received),
+                    format_bytes(total)
+                ),
+            );
+        }
+    };
+    // 멈춘 지점까지 디스크에 남아 있어야 이어받을 수 있다.
+    file.flush().await.map_err(io_error)?;
+    outcome
+}
+
+fn network_error(err: reqwest::Error) -> RuntimeError {
+    RuntimeError::Network(format!("{err} (다시 실행하면 받은 부분부터 이어받습니다)"))
+}
+
+fn sha256_file(path: &Path, cancel: &CancellationToken) -> Result<String, RuntimeError> {
+    let io_error = |source| RuntimeError::Io {
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut file = File::open(path).map_err(io_error)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 1024 * 1024];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(RuntimeError::Cancelled);
+        }
+        match file.read(&mut buffer).map_err(io_error)? {
+            0 => return Ok(bytes_to_hex(&hasher.finalize())),
+            read => hasher.update(&buffer[..read]),
+        }
+    }
 }
 
 fn stage_downloaded_payload(
@@ -391,11 +525,13 @@ fn stage_downloaded_payload(
                     source,
                 })?;
             }
-            fs::copy(part_path, &target).map_err(|source| RuntimeError::Io {
-                path: target,
-                source,
-            })?;
-            Ok(())
+            // 모델은 수 GB이므로 복사하지 않고 옮긴다.
+            fs::rename(part_path, &target)
+                .or_else(|_| fs::copy(part_path, &target).map(|_| ()))
+                .map_err(|source| RuntimeError::Io {
+                    path: target,
+                    source,
+                })
         }
         ArchiveFormat::Zip => extract_zip(part_path, staging_dir),
         ArchiveFormat::TarGz => extract_tar_gz(part_path, staging_dir),
@@ -590,7 +726,7 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::jobs::{JobError, JobEventSink, JobKind, JobRunner, JobSnapshot, JobStatus};
-    use crate::runtime::manifest::{AssetKind, ManifestCatalog, MANIFEST_SCHEMA_VERSION};
+    use crate::runtime::manifest::{AssetKind, MANIFEST_SCHEMA_VERSION};
     use std::io::Write;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -799,22 +935,26 @@ mod tests {
         let slot_clone = outcome_slot.clone();
 
         let job = runner
-            .start_job("온디맨드 다운로드 테스트", JobKind::General, sink.clone(), move |ctx| {
-                Box::pin(async move {
-                    let outcome = ensure_asset_installed(
-                        &paths_clone,
-                        &db_clone,
-                        &source,
-                        RuntimeComponent::Whisper,
-                        Some(BackendKind::Cpu),
-                        &ctx,
-                    )
-                    .await
-                    .map_err(|e| JobError::Execution(e.to_string()))?;
-                    *slot_clone.lock().expect("slot") = Some(outcome);
-                    Ok(())
-                })
-            })
+            .start_job(
+                "온디맨드 다운로드 테스트",
+                JobKind::General,
+                sink.clone(),
+                move |ctx| {
+                    Box::pin(async move {
+                        let outcome = ensure_asset_installed(
+                            &paths_clone,
+                            &db_clone,
+                            &source,
+                            AssetRef::Runtime(RuntimeComponent::Whisper, BackendKind::Cpu),
+                            &ctx,
+                        )
+                        .await
+                        .map_err(|e| JobError::Execution(e.to_string()))?;
+                        *slot_clone.lock().expect("slot") = Some(outcome);
+                        Ok(())
+                    })
+                },
+            )
             .expect("start download job");
 
         let final_snapshot = job.join_handle.await.expect("join");
@@ -839,22 +979,26 @@ mod tests {
         let offline_slot_ref = offline_slot.clone();
 
         let offline_job = runner
-            .start_job("오프라인 재로드 테스트", JobKind::General, RecordingSink::new(), move |ctx| {
-                Box::pin(async move {
-                    let outcome = ensure_asset_installed(
-                        &paths_clone2,
-                        &db_clone2,
-                        &offline_source,
-                        RuntimeComponent::Whisper,
-                        Some(BackendKind::Cpu),
-                        &ctx,
-                    )
-                    .await
-                    .map_err(|e| JobError::Execution(e.to_string()))?;
-                    *offline_slot_ref.lock().expect("slot") = Some(outcome);
-                    Ok(())
-                })
-            })
+            .start_job(
+                "오프라인 재로드 테스트",
+                JobKind::General,
+                RecordingSink::new(),
+                move |ctx| {
+                    Box::pin(async move {
+                        let outcome = ensure_asset_installed(
+                            &paths_clone2,
+                            &db_clone2,
+                            &offline_source,
+                            AssetRef::Runtime(RuntimeComponent::Whisper, BackendKind::Cpu),
+                            &ctx,
+                        )
+                        .await
+                        .map_err(|e| JobError::Execution(e.to_string()))?;
+                        *offline_slot_ref.lock().expect("slot") = Some(outcome);
+                        Ok(())
+                    })
+                },
+            )
             .expect("start offline job");
 
         let offline_snapshot = offline_job.join_handle.await.expect("join offline");
@@ -908,26 +1052,31 @@ mod tests {
         let source = ManifestSource::LocalFile(manifest_path);
 
         let job = runner
-            .start_job("SHA 불일치 테스트", JobKind::General, RecordingSink::new(), move |ctx| {
-                Box::pin(async move {
-                    match ensure_asset_installed(
-                        &paths_clone,
-                        &db_clone,
-                        &source,
-                        RuntimeComponent::Whisper,
-                        Some(BackendKind::Cpu),
-                        &ctx,
-                    )
-                    .await
-                    {
-                        Err(RuntimeError::ChecksumMismatch { .. }) => {
-                            *err_slot_ref.lock().expect("err slot") = Some("checksum_mismatch".to_string());
-                            Err(JobError::Execution("checksum mismatch".to_string()))
+            .start_job(
+                "SHA 불일치 테스트",
+                JobKind::General,
+                RecordingSink::new(),
+                move |ctx| {
+                    Box::pin(async move {
+                        match ensure_asset_installed(
+                            &paths_clone,
+                            &db_clone,
+                            &source,
+                            AssetRef::Runtime(RuntimeComponent::Whisper, BackendKind::Cpu),
+                            &ctx,
+                        )
+                        .await
+                        {
+                            Err(RuntimeError::ChecksumMismatch { .. }) => {
+                                *err_slot_ref.lock().expect("err slot") =
+                                    Some("checksum_mismatch".to_string());
+                                Err(JobError::Execution("checksum mismatch".to_string()))
+                            }
+                            other => panic!("expected ChecksumMismatch, got {other:?}"),
                         }
-                        other => panic!("expected ChecksumMismatch, got {other:?}"),
-                    }
-                })
-            })
+                    })
+                },
+            )
             .expect("start bad sha job");
 
         let final_snapshot = job.join_handle.await.expect("join");
@@ -955,7 +1104,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancels_slow_download_and_removes_partial_temp_files() {
+    async fn cancels_slow_download_and_clears_the_job_temp_folder() {
         let temp = TempDir::new().expect("temp dir");
         let paths = AppPaths::from_root(temp.path().join("videotool"));
         paths.ensure_dirs().expect("ensure dirs");
@@ -1001,24 +1150,28 @@ mod tests {
         let source = ManifestSource::LocalFile(manifest_path);
 
         let job = runner
-            .start_job("다운로드 취소 테스트", JobKind::General, RecordingSink::new(), move |ctx| {
-                Box::pin(async move {
-                    match ensure_asset_installed(
-                        &paths_clone,
-                        &db_clone,
-                        &source,
-                        RuntimeComponent::WhisperModel,
-                        None,
-                        &ctx,
-                    )
-                    .await
-                    {
-                        Err(RuntimeError::Cancelled) => Err(JobError::Cancelled),
-                        Err(other) => Err(JobError::Execution(other.to_string())),
-                        Ok(_) => Ok(()),
-                    }
-                })
-            })
+            .start_job(
+                "다운로드 취소 테스트",
+                JobKind::General,
+                RecordingSink::new(),
+                move |ctx| {
+                    Box::pin(async move {
+                        match ensure_asset_installed(
+                            &paths_clone,
+                            &db_clone,
+                            &source,
+                            AssetRef::Model("model-slow-cancel"),
+                            &ctx,
+                        )
+                        .await
+                        {
+                            Err(RuntimeError::Cancelled) => Err(JobError::Cancelled),
+                            Err(other) => Err(JobError::Execution(other.to_string())),
+                            Ok(_) => Ok(()),
+                        }
+                    })
+                },
+            )
             .expect("start cancel job");
 
         tokio::time::sleep(Duration::from_millis(120)).await;
@@ -1094,22 +1247,26 @@ mod tests {
         let source = ManifestSource::LocalFile(manifest_path);
 
         let job = runner
-            .start_job("동반 아카이브 테스트", JobKind::General, RecordingSink::new(), move |ctx| {
-                Box::pin(async move {
-                    let out = ensure_asset_installed(
-                        &paths_c,
-                        &db_c,
-                        &source,
-                        RuntimeComponent::Llama,
-                        Some(BackendKind::Cuda),
-                        &ctx,
-                    )
-                    .await
-                    .map_err(|e| JobError::Execution(e.to_string()))?;
-                    *slot_c.lock().expect("slot") = Some(out);
-                    Ok(())
-                })
-            })
+            .start_job(
+                "동반 아카이브 테스트",
+                JobKind::General,
+                RecordingSink::new(),
+                move |ctx| {
+                    Box::pin(async move {
+                        let out = ensure_asset_installed(
+                            &paths_c,
+                            &db_c,
+                            &source,
+                            AssetRef::Runtime(RuntimeComponent::Llama, BackendKind::Cuda),
+                            &ctx,
+                        )
+                        .await
+                        .map_err(|e| JobError::Execution(e.to_string()))?;
+                        *slot_c.lock().expect("slot") = Some(out);
+                        Ok(())
+                    })
+                },
+            )
             .expect("start companion job");
 
         let snap = job.join_handle.await.expect("join");

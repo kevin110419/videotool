@@ -1,0 +1,8 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "resources/whisper-vulkan-windows-x64/": "whisper-vulkan/"
+    }
+  }
+}

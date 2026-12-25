@@ -2,12 +2,14 @@ import { useEffect, useState } from "react";
 import { subscribeWindowFileDrop } from "../services/media";
 import { isSubtitleFilePath } from "../services/subtitle";
 import { useAppStore } from "../stores/appStore";
+import { useAssetOverview } from "../stores/assetStore";
 import { useJobStore } from "../stores/jobStore";
 import { useMediaStore } from "../stores/mediaStore";
 import { useSttStore } from "../stores/sttStore";
 import { useSubtitleStore } from "../stores/subtitleStore";
 import type { BackendKind } from "../types/runtime";
 import { formatDurationMs } from "../utils/timecode";
+import { SttOptions } from "./SttOptions";
 import { SubtitlePanel } from "./SubtitlePanel";
 import { VideoPlayer } from "./VideoPlayer";
 
@@ -46,6 +48,8 @@ export function SttWorkspace() {
   const selectMediaPath = useSttStore((s) => s.selectMediaPath);
   const runStt = useSttStore((s) => s.runStt);
   const clearError = useSttStore((s) => s.clearError);
+
+  useAssetOverview();
 
   const matchedMedia =
     mediaItems.find((item) => item.path === selectedMediaPath) ?? null;
@@ -124,7 +128,7 @@ export function SttWorkspace() {
             STT 자동 자막 생성 작업 영역
           </h2>
           <p className="mt-1 text-xs text-zinc-400">
-            Silero VAD(ONNX Runtime CPU) 전처리와 whisper.cpp(large-v3-turbo · q8_0) 언어 자동 인식으로 동영상 자막을 생성합니다. 필요 시 런타임과 기본 모델이 온디맨드 다운로드되며 GPU 실패 시 CPU로 자동 폴백됩니다.
+            Silero VAD(ONNX Runtime CPU) 전처리와 whisper.cpp로 동영상 자막을 생성합니다. 필요 시 실행 파일과 선택한 모델이 온디맨드 다운로드되며 GPU 실패 시 CPU로 자동 폴백됩니다.
           </p>
         </div>
 
@@ -180,14 +184,10 @@ export function SttWorkspace() {
         {/* 정보 열은 플레이어 열의 높이를 따르고, 넘치는 내용은 열 안에서 스크롤한다. */}
         <div className="flex flex-col gap-3 overflow-y-auto [contain:size]">
           <div className="flex shrink-0 flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-zinc-200">
-                입력 동영상 (읽기 전용)
-              </h3>
-              <span className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-zinc-400">
-                Auto Detect · large-v3-turbo (q8_0)
-              </span>
-            </div>
+            <SttOptions />
+            <h3 className="text-xs font-semibold text-zinc-200">
+              입력 동영상 (읽기 전용)
+            </h3>
 
             {selectedMediaPath ? (
               <div className="rounded-md border border-zinc-800 bg-zinc-900/70 px-3 py-2.5">
@@ -286,9 +286,9 @@ export function SttWorkspace() {
                   <div>
                     <dt className="text-emerald-300/80">VAD 발화 구간</dt>
                     <dd className="font-mono text-emerald-50">
-                      {lastResult.speechWindowsCount}개 (
-                      {formatDurationMs(lastResult.speechDurationMs / 1000)} /{" "}
-                      {formatDurationMs(lastResult.totalAudioMs / 1000)})
+                      {lastResult.vadEnabled
+                        ? `${lastResult.speechWindowsCount}개 (${formatDurationMs(lastResult.speechDurationMs / 1000)} / ${formatDurationMs(lastResult.totalAudioMs / 1000)})`
+                        : "VAD 사용 안 함"}
                     </dd>
                   </div>
                   <div>
@@ -299,9 +299,9 @@ export function SttWorkspace() {
                   </div>
                 </dl>
 
-                {lastResult.segments.length === 0 && (
+                {lastResult.vadEnabled && lastResult.segments.length === 0 && (
                   <p className="mt-2 text-[11px] text-amber-200">
-                    VAD 전처리 결과 발화 구간이 감지되지 않아 빈 자막으로 완료되었습니다. 필요 시 내장 설정 파일의 <code>vad.threshold</code> 값을 조정해 주세요.
+                    VAD 전처리 결과 발화 구간이 감지되지 않아 빈 자막으로 완료되었습니다. 필요 시 설정 화면에서 VAD 발화 판정 임계값을 조정해 주세요.
                   </p>
                 )}
               </div>
@@ -314,6 +314,13 @@ export function SttWorkspace() {
                 내장 STT 설정 (`config.toml`) 안내
               </h3>
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveWorkspace("settings")}
+                  className="min-h-7 rounded border border-zinc-700 bg-zinc-800 px-2.5 text-[11px] text-zinc-200 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
+                >
+                  설정에서 변경
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleCopyConfigPath()}
@@ -334,7 +341,7 @@ export function SttWorkspace() {
             </div>
 
             <p className="text-[11px] leading-relaxed text-zinc-400">
-              VAD 및 Whisper 추론 파라미터는 아래 설정 파일을 메모장 등 텍스트 편집기로 직접 수정한 뒤 STT를 재실행하면 즉시 반영됩니다. 잘못된 값이 입력되면 기본값으로 자동 복구됩니다.
+              VAD 및 Whisper 추론 파라미터는 설정 화면에서 바꾸거나, 아래 설정 파일을 텍스트 편집기로 직접 수정한 뒤 STT를 재실행하면 반영됩니다. 잘못된 값이 입력되면 기본값으로 자동 복구됩니다.
             </p>
 
             <div className="rounded border border-zinc-800 bg-zinc-900/70 px-2.5 py-2 font-mono text-[11px] text-zinc-200">
@@ -345,6 +352,12 @@ export function SttWorkspace() {
 
             {vad && whisper && (
               <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
+                <div>
+                  <dt className="text-zinc-500">vad.enabled</dt>
+                  <dd className="font-mono text-zinc-200">
+                    {String(vad.enabled)}
+                  </dd>
+                </div>
                 <div>
                   <dt className="text-zinc-500">vad.threshold</dt>
                   <dd className="font-mono text-zinc-200">{vad.threshold}</dd>
@@ -395,6 +408,18 @@ export function SttWorkspace() {
                   <dt className="text-zinc-500">whisper.entropy_threshold</dt>
                   <dd className="font-mono text-zinc-200">
                     {whisper.entropyThreshold}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-zinc-500">whisper.logprob_threshold</dt>
+                  <dd className="font-mono text-zinc-200">
+                    {whisper.logprobThreshold}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-zinc-500">whisper.use_previous_context</dt>
+                  <dd className="font-mono text-zinc-200">
+                    {String(whisper.usePreviousContext)}
                   </dd>
                 </div>
               </dl>

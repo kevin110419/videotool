@@ -366,6 +366,7 @@ mod tests {
             min_silence_ms: 500,
             speech_pad_ms: 160,
             max_speech_s: 30.0,
+            ..VadConfig::default()
         };
         let total_ms = 10_000u64;
         let windows = detect_speech_windows(&probs, total_ms, &cfg);

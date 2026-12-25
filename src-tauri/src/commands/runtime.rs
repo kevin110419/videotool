@@ -1,4 +1,6 @@
 use crate::commands::IpcResponse;
+use crate::config::update_config;
+use crate::runtime::hardware::BackendKind;
 use crate::runtime::RuntimeStatusSnapshot;
 use crate::AppState;
 use tauri::State;
@@ -16,13 +18,7 @@ pub fn get_runtime_status(state: State<'_, AppState>) -> IpcResponse<RuntimeStat
         .manifest_url
         .clone();
 
-    match state
-        .runtime
-        .status_snapshot(&state.db, manifest_url.as_deref())
-    {
-        Ok(snapshot) => IpcResponse::ok(snapshot),
-        Err(err) => IpcResponse::err("RUNTIME_DB_FAILED", err.to_string(), None),
-    }
+    IpcResponse::ok(state.runtime.status_snapshot(manifest_url.as_deref()))
 }
 
 #[tauri::command]
@@ -31,6 +27,30 @@ pub fn refresh_hardware_detection(
 ) -> IpcResponse<RuntimeStatusSnapshot> {
     state.runtime.refresh_hardware();
     get_runtime_status(state)
+}
+
+/// 백엔드와 GPU 선택을 config.toml에 저장하고 다음 작업부터 적용한다. 값이 없으면 자동 선택이다.
+#[tauri::command]
+pub fn set_runtime_selection(
+    backend: Option<BackendKind>,
+    gpu: Option<String>,
+    state: State<'_, AppState>,
+) -> IpcResponse<RuntimeStatusSnapshot> {
+    match update_config(&state.paths.config_file, |config| {
+        config.runtime.backend = backend;
+        config.runtime.gpu = gpu;
+    }) {
+        Ok(loaded) => {
+            state.runtime.apply_selection(&loaded.config.runtime);
+            *state.config.lock().expect("config mutex poisoned") = loaded;
+            get_runtime_status(state)
+        }
+        Err(err) => IpcResponse::err(
+            "CONFIG_SAVE_FAILED",
+            "백엔드와 GPU 선택을 저장하지 못했습니다.",
+            Some(err.to_string()),
+        ),
+    }
 }
 
 #[tauri::command]

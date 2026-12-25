@@ -5,13 +5,14 @@ use crate::config::load_or_init_config;
 use crate::db::Database;
 use crate::jobs::JobContext;
 use crate::paths::AppPaths;
+use crate::runtime::devices::GpuEnv;
 use crate::runtime::downloader::ensure_asset_installed;
 use crate::runtime::fallback::{
     classify_backend_failure, format_fallback_user_message, BackendFailureKind, FallbackEvent,
 };
 use crate::runtime::hardware::BackendKind;
 use crate::runtime::manifest::{
-    resolve_manifest_source, RuntimeComponent, DEFAULT_LLM_MODEL_ID,
+    resolve_manifest_source, AssetRef, RuntimeComponent, DEFAULT_LLM_MODEL_ID,
 };
 use crate::runtime::{RuntimeError, RuntimeManager};
 use crate::subtitle::SubtitleSegment;
@@ -99,10 +100,12 @@ where
 
     // 1. 내장 config.toml 로드 (manifest_url 오버라이드 반영)
     ctx.report_progress(2, "내장 설정을 확인하는 중...");
-    let config_load = load_or_init_config(&paths.config_file).map_err(|err| TranslateError::Io {
-        path: paths.config_file.clone(),
-        source: std::io::Error::other(err.to_string()),
-    })?;
+    let config_load =
+        load_or_init_config(&paths.config_file).map_err(|err| TranslateError::Io {
+            path: paths.config_file.clone(),
+            source: std::io::Error::other(err.to_string()),
+        })?;
+    runtime.apply_selection(&config_load.config.runtime);
     let manifest_source = resolve_manifest_source(
         manifest_override,
         config_load.config.runtime.manifest_url.as_deref(),
@@ -114,8 +117,7 @@ where
         paths,
         db,
         &manifest_source,
-        RuntimeComponent::LlmModel,
-        None,
+        AssetRef::Model(DEFAULT_LLM_MODEL_ID),
         ctx,
     )
     .await
@@ -136,8 +138,7 @@ where
         paths,
         db,
         &manifest_source,
-        RuntimeComponent::Llama,
-        Some(active_backend),
+        AssetRef::Runtime(RuntimeComponent::Llama, active_backend),
         ctx,
     )
     .await
@@ -167,8 +168,7 @@ where
                 paths,
                 db,
                 &manifest_source,
-                RuntimeComponent::Llama,
-                Some(BackendKind::Cpu),
+                AssetRef::Runtime(RuntimeComponent::Llama, BackendKind::Cpu),
                 ctx,
             )
             .await
@@ -196,6 +196,7 @@ where
         &model_path,
         &input_segments,
         !active_backend.is_gpu(),
+        runtime.gpu_env(active_backend),
         28,
         96,
     )
@@ -231,8 +232,7 @@ where
                 paths,
                 db,
                 &manifest_source,
-                RuntimeComponent::Llama,
-                Some(BackendKind::Cpu),
+                AssetRef::Runtime(RuntimeComponent::Llama, BackendKind::Cpu),
                 ctx,
             )
             .await
@@ -248,6 +248,7 @@ where
                 &model_path,
                 &input_segments,
                 true,
+                None,
                 32,
                 96,
             )
@@ -273,12 +274,6 @@ where
         }
     };
 
-    let model_id = if model_outcome.asset.asset_id.is_empty() {
-        DEFAULT_LLM_MODEL_ID.to_string()
-    } else {
-        model_outcome.asset.asset_id
-    };
-
     ctx.report_progress(100, "자막 번역이 완료되었으며 LLM 서버를 종료했습니다.");
     Ok(TranslateRunResult {
         source,
@@ -292,7 +287,7 @@ where
         used_backend: active_backend,
         fell_back_to_cpu: fallback_event.is_some(),
         fallback_event,
-        model_id,
+        model_id: model_outcome.asset.asset_id,
     })
 }
 
@@ -304,10 +299,11 @@ pub async fn execute_translation_on_server(
     model_path: &Path,
     input_segments: &[SubtitleSegment],
     force_cpu: bool,
+    gpu_env: Option<GpuEnv>,
     progress_start: u8,
     progress_end: u8,
 ) -> Result<(Vec<SubtitleSegment>, ChunkTranslationStats), ChunkCallError> {
-    let server = LlamaServerGuard::start(ctx, llama_server_path, model_path, force_cpu)
+    let server = LlamaServerGuard::start(ctx, llama_server_path, model_path, force_cpu, gpu_env)
         .await
         .map_err(map_server_err)?;
 

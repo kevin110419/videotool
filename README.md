@@ -44,11 +44,11 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
 
 - **음성 인식 및 언어 자동 감지**
   - FFmpeg 16kHz mono PCM/WAV 오디오 추출 및 `whisper.cpp` 사이드카 실행
-  - 기본 모델 `large-v3-turbo` (`q8_0` 양자화, `ggml-large-v3-turbo-q8_0.bin`) 고정 사용
-  - 원본 언어 자동 인식(`Auto Detect`) 및 감지 언어 결과 표시
+  - 모델 선택: `base`(`q8_0`), `small`(`q8_0`), `large-v3-turbo`(`q8_0` 기본값, `f16`), `large-v3`(`f16`)
+  - 원본 언어 자동 인식 또는 13개 언어 중 수동 지정, 감지 언어 결과 표시
 - **Silero VAD 전처리 및 내장 설정 제어**
   - ONNX Runtime(CPU) 기반 Silero VAD 전처리로 무음 구간 환각 억제 및 발화 타임스탬프 매핑
-  - OS 표준 앱 데이터 경로의 `config.toml`에서 `[vad]`·`[whisper]` 파라미터 직접 수정(UTF-8로 저장) 및 오류 값 자동 기본값 복구 지원
+  - 설정 화면에서 VAD 사용 여부와 VAD·Whisper 파라미터 수정, 또는 OS 표준 앱 데이터 경로의 `config.toml` 직접 수정(UTF-8로 저장) 및 오류 값 자동 기본값 복구 지원
 - **편집기 즉시 연동**
   - 생성된 자막 세그먼트를 타임라인·미리보기 오버레이·자막 편집기에 자동 삽입하여 즉시 수정 및 SRT 내보내기 가능
 
@@ -75,7 +75,20 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
 - **경량 설치 패키지 및 온디맨드 다운로드**
   - 초기 설치 패키지에 대용량 미디어·GPU 런타임 및 AI 모델 미포함
   - 기능 최초 실행 시 OS·아키텍처·GPU·드라이버(CUDA / Vulkan / ROCm / CPU)를 자동 감지해 필요한 FFmpeg, `whisper.cpp`, `llama.cpp`, ONNX Runtime 및 기본 모델만 다운로드
-  - STT GPU 가속은 Windows의 NVIDIA GPU(CUDA)에서만 지원하며, 그 외 환경에서는 STT를 CPU로 실행
+  - 다운로드 일시정지, 네트워크 중단·취소·앱 종료 후 이어받기
+  - 설정 화면에서 설치된 런타임·모델의 용량 확인, 삭제, 업데이트
+- **백엔드 및 GPU 선택**
+  - 환경에 맞는 백엔드 자동 선택 또는 설정 화면에서 백엔드와 GPU 직접 선택
+
+  | 환경 (자동 선택) | STT | 번역 |
+  |---|---|---|
+  | Windows, NVIDIA(GTX 16 시리즈 이상, CUDA 13.5 지원 드라이버) | Vulkan | CUDA |
+  | Linux, NVIDIA(GTX 16 시리즈 이상, CUDA 13.5 지원 드라이버) | CPU | CUDA |
+  | 그 외 NVIDIA, AMD, Intel | Vulkan | Vulkan |
+  | Windows, AMD(Vulkan 없이 ROCm만 사용 가능) | CPU | ROCm |
+  | 지원 GPU 또는 드라이버 없음 | CPU | CPU |
+
+- **다운로드 검증**
   - 모든 다운로드 자산 대상 SHA-256 무결성 검증(불일치 시 폐기) 및 SQLite 설치 인벤토리 관리
 - **GPU 실패 시 CPU 자동 폴백**
   - GPU 백엔드 초기화 실패·드라이버 미호환·VRAM 부족(OOM) 감지 시 크래시 없이 CPU 백엔드로 자동 전환 및 원인 안내
@@ -96,8 +109,8 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
 
 ### 로컬 데이터 경로
 
-- **Windows**: `%LOCALAPPDATA%\videotool\` (`db/`, `config/config.toml`, `runtimes/`, `models/`, `cache/`, `autosave/`)
-- **Linux**: `~/.local/share/videotool/` (`db/`, `config/config.toml`, `runtimes/`, `models/`, `cache/`, `autosave/`)
+- **Windows**: `%LOCALAPPDATA%\videotool\` (`db/`, `config/config.toml`, `runtimes/`, `models/`, `downloads/`, `cache/`, `autosave/`)
+- **Linux**: `~/.local/share/videotool/` (`db/`, `config/config.toml`, `runtimes/`, `models/`, `downloads/`, `cache/`, `autosave/`)
 
 앱을 제거해도 이 폴더는 남습니다. 내려받은 런타임과 모델이 차지한 디스크 공간을 회수하려면 앱 제거 후 이 폴더를 직접 삭제합니다.
 
@@ -125,4 +138,5 @@ Linux 설치 파일(`.deb`, `AppImage`)은 `main`에 앱 소스 변경이 푸시
 ## 외부 바이너리 고지
 
 - 본 애플리케이션은 설치 패키지에 FFmpeg·FFprobe를 포함하지 않으며, 미디어 기능 최초 실행 시 `BtbN/FFmpeg-Builds` 외부 독립 실행 바이너리를 온디맨드로 내려받아 호출합니다.
+- Windows 설치 패키지에는 직접 빌드한 `whisper.cpp`(MIT 라이선스) Vulkan 실행 파일과 실행에 필요한 Microsoft Visual C++ 런타임 DLL이 포함됩니다.
 - 외부 바이너리(`FFmpeg`, `whisper.cpp`, `llama.cpp`, `ONNX Runtime`) 및 AI 모델(`Whisper`, `Silero VAD`, `Qwen3.5`)은 각 업스트림 프로젝트의 라이선스 조건을 따릅니다.

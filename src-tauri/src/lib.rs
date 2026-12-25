@@ -41,6 +41,7 @@ impl AppState {
         let job_runner = JobRunner::new(paths.cache_dir.clone());
         let media_registry = MediaRegistry::new();
         let runtime = RuntimeManager::initialize();
+        runtime.apply_selection(&config_result.config.runtime);
         let autosave = AutosaveStore::new(paths.autosave_dir.clone());
 
         Ok(Self {
@@ -100,6 +101,8 @@ pub fn run() {
             commands::reload_config,
             commands::jobs::get_current_job,
             commands::jobs::cancel_current_job,
+            commands::jobs::set_download_paused,
+            commands::save_stt_settings,
             commands::media::check_ffmpeg_status,
             commands::media::ensure_ffmpeg_runtime,
             commands::media::load_media_files,
@@ -121,6 +124,11 @@ pub fn run() {
             commands::runtime::get_runtime_status,
             commands::runtime::refresh_hardware_detection,
             commands::runtime::dismiss_fallback_notice,
+            commands::runtime::set_runtime_selection,
+            commands::assets::get_asset_overview,
+            commands::assets::start_asset_install,
+            commands::assets::delete_asset,
+            commands::assets::delete_partial_downloads,
             commands::stt::start_stt_job,
             commands::translate::start_translate_job,
         ])
@@ -149,8 +157,7 @@ mod tests {
         assert_eq!(state.db.schema_version().expect("schema version"), 2);
         assert!(state
             .runtime
-            .status_snapshot(&state.db, None)
-            .expect("runtime status")
+            .status_snapshot(None)
             .hardware
             .available_backends
             .contains(&runtime::hardware::BackendKind::Cpu));

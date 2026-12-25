@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio::sync::{watch, Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -45,6 +45,9 @@ pub struct JobSnapshot {
     pub stage: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// 다운로드 중이면 일시정지 여부, 다운로드 중이 아니면 없음
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_paused: Option<bool>,
 }
 
 #[derive(Debug, Error)]
@@ -55,6 +58,8 @@ pub enum JobError {
     AiInferenceBusy,
     #[error("현재 실행 중인 작업이 없습니다.")]
     NoActiveJob,
+    #[error("지금은 일시정지할 수 있는 다운로드가 없습니다.")]
+    NotPausable,
     #[error("작업이 사용자 요청으로 취소되었습니다.")]
     Cancelled,
     #[error("임시 작업 경로 생성 실패 ({path}): {source}")]
@@ -84,6 +89,7 @@ struct ActiveJob {
     id: String,
     cancel_token: CancellationToken,
     resources: Arc<JobResources>,
+    download_paused: Arc<watch::Sender<Option<bool>>>,
 }
 
 #[derive(Clone)]
@@ -162,6 +168,7 @@ pub struct JobContext {
     resources: Arc<JobResources>,
     last_snapshot: Arc<Mutex<Option<JobSnapshot>>>,
     sink: Arc<dyn JobEventSink>,
+    download_paused: Arc<watch::Sender<Option<bool>>>,
 }
 
 impl JobContext {
@@ -245,6 +252,19 @@ impl JobContext {
         guard.retain(|&tracked| tracked != pid);
     }
 
+    /// 다운로드의 시작과 끝을 알린다. 그 사이에만 일시정지할 수 있다.
+    pub fn set_downloading(&self, downloading: bool) {
+        self.download_paused
+            .send_replace(downloading.then_some(false));
+    }
+
+    /// 다운로드가 일시정지되거나(`true`) 재개될(`false`) 때까지 기다린다.
+    pub async fn wait_download_paused(&self, paused: bool) {
+        let mut receiver = self.download_paused.subscribe();
+        // 송신 측을 이 컨텍스트가 가지고 있으므로 대기 중에 닫히지 않는다.
+        let _ = receiver.wait_for(|state| *state == Some(paused)).await;
+    }
+
     pub fn report_progress(&self, progress: u8, stage: impl Into<String>) {
         let clamped = progress.min(100);
         let snapshot = JobSnapshot {
@@ -255,6 +275,7 @@ impl JobContext {
             progress: clamped,
             stage: stage.into(),
             message: None,
+            download_paused: *self.download_paused.borrow(),
         };
         publish_snapshot(&self.last_snapshot, &self.sink, snapshot);
     }
@@ -545,6 +566,24 @@ impl JobRunner {
         }
     }
 
+    /// 실행 중인 다운로드를 일시정지하거나 재개한다.
+    pub fn set_download_paused(&self, paused: bool) -> Result<(), JobError> {
+        let guard = self.active_job.lock().expect("active_job poisoned");
+        let active = guard.as_ref().ok_or(JobError::NoActiveJob)?;
+        let changed = active.download_paused.send_if_modified(|state| {
+            let downloading = state.is_some();
+            if downloading {
+                *state = Some(paused);
+            }
+            downloading
+        });
+        if changed {
+            Ok(())
+        } else {
+            Err(JobError::NotPausable)
+        }
+    }
+
     /// 앱이 종료될 때 실행 중인 작업을 취소하고, 하위 프로세스와 임시 파일을 정리한 뒤 반환한다.
     pub fn shutdown(&self) {
         let resources = {
@@ -598,6 +637,7 @@ impl JobRunner {
 
         let temp_dir = self.cache_root.join("jobs").join(&job_id);
         let resources = Arc::new(JobResources::new(temp_dir));
+        let download_paused = Arc::new(watch::Sender::new(None));
 
         {
             let mut active = self.active_job.lock().expect("active_job poisoned");
@@ -610,6 +650,7 @@ impl JobRunner {
                 id: job_id.clone(),
                 cancel_token: cancel_token.clone(),
                 resources: resources.clone(),
+                download_paused: download_paused.clone(),
             });
         }
 
@@ -621,6 +662,7 @@ impl JobRunner {
             progress: 0,
             stage: "작업을 준비하는 중...".to_string(),
             message: None,
+            download_paused: None,
         };
         publish_snapshot(&self.last_snapshot, &sink, initial_snapshot.clone());
 
@@ -632,6 +674,7 @@ impl JobRunner {
             resources: resources.clone(),
             last_snapshot: self.last_snapshot.clone(),
             sink: sink.clone(),
+            download_paused,
         };
 
         let active_job_ref = self.active_job.clone();
@@ -655,6 +698,7 @@ impl JobRunner {
                     progress: current_progress(&last_snapshot_ref),
                     stage: "작업이 취소되었습니다.".to_string(),
                     message: Some("임시 파일과 하위 프로세스를 정리했습니다.".to_string()),
+                    download_paused: None,
                 },
                 Ok(()) => JobSnapshot {
                     job_id: job_id.clone(),
@@ -664,6 +708,7 @@ impl JobRunner {
                     progress: 100,
                     stage: "작업이 완료되었습니다.".to_string(),
                     message: None,
+                    download_paused: None,
                 },
                 Err(JobError::Cancelled) => JobSnapshot {
                     job_id: job_id.clone(),
@@ -673,6 +718,7 @@ impl JobRunner {
                     progress: current_progress(&last_snapshot_ref),
                     stage: "작업이 취소되었습니다.".to_string(),
                     message: Some("임시 파일과 하위 프로세스를 정리했습니다.".to_string()),
+                    download_paused: None,
                 },
                 Err(err) => JobSnapshot {
                     job_id: job_id.clone(),
@@ -682,6 +728,7 @@ impl JobRunner {
                     progress: current_progress(&last_snapshot_ref),
                     stage: "작업이 실패했습니다.".to_string(),
                     message: Some(err.to_string()),
+                    download_paused: None,
                 },
             };
 

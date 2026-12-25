@@ -14,6 +14,7 @@ use videotool_lib::media::protocol::{serve_media_request, MAX_RANGE_CHUNK_BYTES}
 use videotool_lib::media::{
     ffprobe, proxy, resolve_ffmpeg_tools, MediaRegistry, PlaybackStrategy, ProxyPlan,
 };
+use videotool_lib::paths::AppPaths;
 
 fn hash_file_fnv1a(path: &Path) -> (u64, u64) {
     let mut file = File::open(path).expect("open for hash");
@@ -391,12 +392,11 @@ async fn large_file_over_1gb_probe_and_range_seek_memory_bounded() {
 #[ignore = "Downloads real FFmpeg/FFprobe archive from GitHub Releases for end-to-end verification"]
 async fn live_ondemand_ffmpeg_download_verify_and_execute() {
     let temp = TempDir::new().expect("temp dir");
-    let runtimes_dir = temp.path().join("runtimes");
-    let cache_dir = temp.path().join("cache");
+    let paths = AppPaths::from_root(temp.path().to_path_buf());
+    let (runtimes_dir, cache_dir) = (paths.runtimes_dir.clone(), paths.cache_dir.clone());
     let source = FfmpegDownloadSource::default_for_current_platform().expect("platform source");
 
-    let runner = JobRunner::new(cache_dir.clone());
-    let rt_clone = runtimes_dir.clone();
+    let runner = JobRunner::new(paths.cache_dir.clone());
     let src_clone = source.clone();
 
     let handle = runner
@@ -406,7 +406,7 @@ async fn live_ondemand_ffmpeg_download_verify_and_execute() {
             Arc::new(NoopEventSink),
             move |ctx| {
                 Box::pin(async move {
-                    download_and_install_ffmpeg_with_job(&ctx, &rt_clone, &src_clone).await?;
+                    download_and_install_ffmpeg_with_job(&ctx, &paths, &src_clone).await?;
                     Ok(())
                 })
             },

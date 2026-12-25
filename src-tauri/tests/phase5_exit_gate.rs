@@ -16,7 +16,8 @@ use videotool_lib::runtime::hardware::{
 };
 use videotool_lib::runtime::inventory::list_installed_assets;
 use videotool_lib::runtime::manifest::{
-    ArchiveFormat, AssetKind, ManifestAsset, ManifestCatalog, ManifestSource, RuntimeComponent,
+    ArchiveFormat, AssetKind, AssetRef, ManifestAsset, ManifestCatalog, ManifestSource,
+    RuntimeComponent,
     MANIFEST_SCHEMA_VERSION,
 };
 use videotool_lib::runtime::RuntimeError;
@@ -224,8 +225,7 @@ async fn exit_gate_tar_gz_remote_manifest_download_and_offline_reuse() {
                     &paths_c,
                     &db_c,
                     &src_c,
-                    RuntimeComponent::Llama,
-                    Some(BackendKind::Vulkan),
+                    AssetRef::Runtime(RuntimeComponent::Llama, BackendKind::Vulkan),
                     &ctx,
                 )
                 .await
@@ -262,8 +262,7 @@ async fn exit_gate_tar_gz_remote_manifest_download_and_offline_reuse() {
                     &paths_c2,
                     &db_c2,
                     &manifest_source,
-                    RuntimeComponent::Llama,
-                    Some(BackendKind::Vulkan),
+                    AssetRef::Runtime(RuntimeComponent::Llama, BackendKind::Vulkan),
                     &ctx,
                 )
                 .await
@@ -333,8 +332,7 @@ async fn exit_gate_rejects_zip_slip_path_traversal_archives() {
                     &paths_c,
                     &db_c,
                     &source,
-                    RuntimeComponent::Ort,
-                    Some(BackendKind::Cpu),
+                    AssetRef::Runtime(RuntimeComponent::Ort, BackendKind::Cpu),
                     &ctx,
                 )
                 .await

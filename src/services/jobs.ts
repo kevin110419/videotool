@@ -12,6 +12,10 @@ export function cancelCurrentJob(): Promise<string> {
   return invokeIpc<string>("cancel_current_job");
 }
 
+export function setDownloadPaused(paused: boolean): Promise<boolean> {
+  return invokeIpc<boolean>("set_download_paused", { paused });
+}
+
 export async function subscribeJobProgress(
   listener: (snapshot: JobSnapshot) => void,
 ): Promise<UnlistenFn> {

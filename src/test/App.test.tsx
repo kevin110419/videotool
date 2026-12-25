@@ -69,7 +69,7 @@ describe("WorkspaceShell and IPC integration", () => {
       screen.getByRole("heading", { name: "동영상 편집 작업 영역" }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("heading", { name: "로컬 환경 및 내장 설정 상태" }),
+      screen.queryByRole("heading", { name: "로컬 환경" }),
     ).not.toBeInTheDocument();
 
     // 사이드바를 접어도 아이콘으로 탭을 바꿀 수 있다.
@@ -80,11 +80,11 @@ describe("WorkspaceShell and IPC integration", () => {
     );
     await user.click(screen.getByRole("tab", { name: "설정" }));
     expect(
-      screen.getByRole("heading", { name: "로컬 환경 및 내장 설정 상태" }),
+      screen.getByRole("heading", { name: "로컬 환경" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("heading", {
-        name: "하드웨어 가속 백엔드 및 온디맨드 자산 상태",
+        name: "하드웨어 가속 백엔드",
       }),
     ).toBeInTheDocument();
   });
@@ -108,6 +108,7 @@ describe("WorkspaceShell and IPC integration", () => {
               schemaVersion: 1,
               general: { defaultWorkspace: "stt" },
               vad: {
+                enabled: true,
                 threshold: 0.5,
                 minSpeechMs: 250,
                 minSilenceMs: 500,
@@ -115,12 +116,16 @@ describe("WorkspaceShell and IPC integration", () => {
                 maxSpeechS: 30.0,
               },
               whisper: {
+                model: "whisper-large-v3-turbo-q8_0",
+                language: "auto",
                 threads: 0,
                 beamSize: 5,
                 bestOf: 5,
                 temperature: 0.0,
                 noSpeechThreshold: 0.6,
                 entropyThreshold: 2.4,
+                logprobThreshold: -1,
+                usePreviousContext: true,
               },
             },
             configRecovered: true,

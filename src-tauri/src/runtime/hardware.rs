@@ -1,3 +1,4 @@
+use crate::runtime::devices::{probe_backend_devices, probe_cuda_versions, BackendDevice};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
@@ -148,8 +149,24 @@ pub struct GpuAdapterInfo {
 #[serde(rename_all = "camelCase")]
 pub struct DriverCapabilities {
     pub cuda_available: bool,
+    /// 드라이버가 지원하는 CUDA 버전 (13.5는 13050)
+    pub cuda_driver_version: Option<u32>,
+    /// 가장 높은 GPU의 compute capability (7.5는 75)
+    pub cuda_compute_capability: Option<u32>,
     pub vulkan_available: bool,
     pub rocm_available: bool,
+}
+
+/// PRESET-08 확정: 배포하는 CUDA 13.5 실행 파일이 요구하는 드라이버와 GPU 세대(GTX 16 시리즈)
+const CUDA_MIN_DRIVER_VERSION: u32 = 13_050;
+pub const CUDA_MIN_COMPUTE_CAPABILITY: u32 = 75;
+
+impl DriverCapabilities {
+    fn supports_cuda_runtime(&self) -> bool {
+        self.cuda_available
+            && self.cuda_driver_version >= Some(CUDA_MIN_DRIVER_VERSION)
+            && self.cuda_compute_capability >= Some(CUDA_MIN_COMPUTE_CAPABILITY)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,12 +200,14 @@ pub struct HardwareReport {
     pub available_backends: Vec<BackendKind>,
     pub recommended_backend: BackendKind,
     pub selection_reason: String,
+    pub devices: Vec<BackendDevice>,
 }
 
 /// 현재 시스템의 CPU, 메모리, GPU 어댑터 및 드라이버 가용성을 탐지하고 권장 백엔드를 판별한다.
 pub fn detect_hardware() -> HardwareReport {
-    let probe = collect_host_probe();
-    evaluate_hardware(probe)
+    let mut report = evaluate_hardware(collect_host_probe());
+    report.devices = probe_backend_devices(&report.available_backends);
+    report
 }
 
 /// 탐지된 원시 하드웨어 정보로부터 사용 가능 백엔드 목록과 권장 백엔드를 결정한다.
@@ -208,10 +227,10 @@ pub fn evaluate_hardware(probe: HardwareProbeData) -> HardwareReport {
 
     match probe.os {
         TargetOs::Windows => {
-            if has_nvidia && probe.drivers.cuda_available {
+            if has_nvidia && probe.drivers.supports_cuda_runtime() {
                 available_backends.push(BackendKind::Cuda);
                 selection_reason.get_or_insert_with(|| {
-                    "NVIDIA GPU와 CUDA 드라이버(nvcuda.dll)가 감지되어 CUDA 백엔드를 권장합니다."
+                    "NVIDIA GPU와 CUDA 13.5 이상을 지원하는 드라이버(nvcuda.dll)가 감지되어 CUDA 백엔드를 권장합니다."
                         .to_string()
                 });
             }
@@ -231,10 +250,10 @@ pub fn evaluate_hardware(probe: HardwareProbeData) -> HardwareReport {
             }
         }
         TargetOs::Linux => {
-            if has_nvidia && probe.drivers.cuda_available {
+            if has_nvidia && probe.drivers.supports_cuda_runtime() {
                 available_backends.push(BackendKind::Cuda);
                 selection_reason.get_or_insert_with(|| {
-                    "NVIDIA GPU와 CUDA 드라이버(libcuda.so)가 감지되어 CUDA 백엔드를 권장합니다."
+                    "NVIDIA GPU와 CUDA 13.5 이상을 지원하는 드라이버(libcuda.so)가 감지되어 CUDA 백엔드를 권장합니다."
                         .to_string()
                 });
             }
@@ -258,7 +277,7 @@ pub fn evaluate_hardware(probe: HardwareProbeData) -> HardwareReport {
 
     available_backends.push(BackendKind::Cpu);
     let recommended_backend = available_backends[0];
-    let selection_reason = selection_reason.unwrap_or_else(|| {
+    let mut selection_reason = selection_reason.unwrap_or_else(|| {
         if hw_gpus.is_empty() {
             "지원 가능한 하드웨어 GPU가 감지되지 않아 CPU 백엔드를 사용합니다.".to_string()
         } else if !has_supported_gpu {
@@ -268,6 +287,12 @@ pub fn evaluate_hardware(probe: HardwareProbeData) -> HardwareReport {
                 .to_string()
         }
     });
+
+    if has_nvidia && probe.drivers.cuda_available && !probe.drivers.supports_cuda_runtime() {
+        selection_reason.push_str(
+            " CUDA는 CUDA 13.5를 지원하는 드라이버와 GTX 16 시리즈 이상의 GPU에서만 사용할 수 있습니다.",
+        );
+    }
 
     HardwareReport {
         os: probe.os,
@@ -279,6 +304,7 @@ pub fn evaluate_hardware(probe: HardwareProbeData) -> HardwareReport {
         available_backends,
         recommended_backend,
         selection_reason,
+        devices: Vec::new(),
     }
 }
 
@@ -387,8 +413,11 @@ fn probe_host_gpus() -> Vec<GpuAdapterInfo> {
 
 #[cfg(target_os = "windows")]
 fn probe_host_drivers() -> DriverCapabilities {
+    let cuda = probe_cuda_versions();
     DriverCapabilities {
         cuda_available: probe_any_dynamic_library(&["nvcuda.dll"]),
+        cuda_driver_version: cuda.map(|(driver, _)| driver),
+        cuda_compute_capability: cuda.map(|(_, capability)| capability),
         vulkan_available: probe_any_dynamic_library(&["vulkan-1.dll"]),
         rocm_available: probe_any_dynamic_library(&["amdhip64.dll", "amdhip64_6.dll"]),
     }
@@ -402,8 +431,11 @@ fn probe_host_gpus() -> Vec<GpuAdapterInfo> {
 #[cfg(target_os = "linux")]
 fn probe_host_drivers() -> DriverCapabilities {
     let kfd_exists = Path::new("/dev/kfd").exists();
+    let cuda = probe_cuda_versions();
     DriverCapabilities {
         cuda_available: probe_any_dynamic_library(&["libcuda.so.1", "libcuda.so"]),
+        cuda_driver_version: cuda.map(|(driver, _)| driver),
+        cuda_compute_capability: cuda.map(|(_, capability)| capability),
         vulkan_available: probe_any_dynamic_library(&["libvulkan.so.1", "libvulkan.so"]),
         rocm_available: kfd_exists
             && probe_any_dynamic_library(&["libamdhip64.so", "libamdhip64.so.6"]),
@@ -523,6 +555,8 @@ mod tests {
             }],
             drivers: DriverCapabilities {
                 cuda_available: true,
+                cuda_driver_version: Some(13_050),
+                cuda_compute_capability: Some(89),
                 vulkan_available: true,
                 rocm_available: false,
             },
@@ -533,6 +567,55 @@ mod tests {
             report.available_backends,
             vec![BackendKind::Cuda, BackendKind::Vulkan, BackendKind::Cpu]
         );
+    }
+
+    #[test]
+    fn nvidia_gpus_that_cannot_run_the_cuda_13_5_build_use_vulkan() {
+        let evaluate = |os, driver_version, compute_capability, vulkan_available| {
+            evaluate_hardware(HardwareProbeData {
+                os,
+                arch: TargetArch::X86_64,
+                cpu: sample_cpu(),
+                total_memory_bytes: 16 * 1024 * 1024 * 1024,
+                gpus: vec![GpuAdapterInfo {
+                    name: "NVIDIA GPU".to_string(),
+                    vendor: GpuVendor::Nvidia,
+                    vendor_id: 0x10DE,
+                    vram_bytes: None,
+                    is_software: false,
+                }],
+                drivers: DriverCapabilities {
+                    cuda_available: true,
+                    cuda_driver_version: driver_version,
+                    cuda_compute_capability: compute_capability,
+                    vulkan_available,
+                    rocm_available: false,
+                },
+            })
+        };
+
+        for os in [TargetOs::Windows, TargetOs::Linux] {
+            let gtx_16 = evaluate(os, Some(13_050), Some(75), true);
+            assert_eq!(gtx_16.recommended_backend, BackendKind::Cuda);
+
+            for (driver_version, compute_capability) in [
+                (Some(12_080), Some(120)), // 드라이버가 CUDA 13.5보다 오래됨
+                (Some(13_050), Some(61)),  // GTX 10 시리즈
+                (None, None),              // 버전을 확인할 수 없음
+            ] {
+                let report = evaluate(os, driver_version, compute_capability, true);
+                assert_eq!(report.recommended_backend, BackendKind::Vulkan);
+                assert_eq!(
+                    report.available_backends,
+                    vec![BackendKind::Vulkan, BackendKind::Cpu]
+                );
+                assert!(report.selection_reason.contains("CUDA 13.5"));
+            }
+            assert_eq!(
+                evaluate(os, Some(12_080), Some(120), false).recommended_backend,
+                BackendKind::Cpu
+            );
+        }
     }
 
     #[test]
@@ -551,6 +634,8 @@ mod tests {
             }],
             drivers: DriverCapabilities {
                 cuda_available: false,
+                cuda_driver_version: None,
+                cuda_compute_capability: None,
                 vulkan_available: true,
                 rocm_available: true,
             },
@@ -579,6 +664,8 @@ mod tests {
             }],
             drivers: DriverCapabilities {
                 cuda_available: false,
+                cuda_driver_version: None,
+                cuda_compute_capability: None,
                 vulkan_available: true,
                 rocm_available: true,
             },
@@ -607,6 +694,8 @@ mod tests {
             }],
             drivers: DriverCapabilities {
                 cuda_available: false,
+                cuda_driver_version: None,
+                cuda_compute_capability: None,
                 vulkan_available: true,
                 rocm_available: false,
             },
@@ -628,6 +717,8 @@ mod tests {
             }],
             drivers: DriverCapabilities {
                 cuda_available: true,
+                cuda_driver_version: Some(13_050),
+                cuda_compute_capability: Some(120),
                 vulkan_available: true,
                 rocm_available: true,
             },

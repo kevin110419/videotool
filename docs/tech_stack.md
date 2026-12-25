@@ -91,7 +91,7 @@ flowchart TB
 |---|---|---|
 | **STT 엔진** | **`whisper.cpp`** (로컬 사이드카 바이너리 + 백엔드별 공유 라이브러리) | C/C++ 기반 단일 바이너리로 Python 의존성이 없고, **CUDA / Vulkan / ROCm / CPU** 백엔드를 모두 공식 지원하며 메모리 효율이 높다. |
 | **VAD 전처리** | **Silero VAD (ONNX)** | Whisper 실행 전 실제 발화 구간만 분리하여 무음 구간 환각(Hallucination)을 방지하고 타임스탬프 정확도를 향상시킨다. |
-| **모델 포맷** | **GGML** (`tiny`, `base`, `small`, `medium`, `large-v3-turbo`, `large-v3`, 양자화 `q5_0`/`q8_0`) | 사용자 하드웨어(VRAM/RAM)에 맞춰 속도·정확도 균형 선택 가능. |
+| **모델 포맷** | **GGML** (`base` `q8_0`, `small` `q8_0`, `large-v3-turbo` `q8_0`/`f16`, `large-v3` `f16`) | 사용자 하드웨어(VRAM/RAM)에 맞춰 속도·정확도 균형 선택 가능. |
 | **사용자 사전 연동** | `--prompt` (`initial_prompt`) 주입 + Rust 후처리 치환 엔진 (`aho-corasick` / `regex`) | 고속 다중 패턴 매칭으로 STT 오인식 별칭을 표준 표기로 교정. |
 
 ### 2.6 로컬 LLM 번역 엔진
@@ -112,22 +112,44 @@ flowchart TB
 | **ROCm (HIP)** | 제한적 지원 (HIP SDK 지원 AMD GPU) | 지원 (AMD ROCm) | 공식 지원 (`ggml-hip`) | 공식 지원 (`ggml-hip`) | ROCm EP (Linux) / CPU |
 | **CPU (Fallback)** | 기본 지원 (AVX2/AVX-512) | 기본 지원 (AVX2/AVX-512) | 공식 지원 (`ggml-cpu`) | 공식 지원 (`ggml-cpu`) | 기본 CPU EP |
 
+#### 환경별 실행 백엔드 (자동 선택)
+| 운영체제 | 환경 | STT (`whisper.cpp`) | 번역 (`llama.cpp`) |
+|---|---|---|---|
+| Windows | NVIDIA, CUDA 13.5 조건 충족 | Vulkan (앱에 포함) | CUDA 13.5 |
+| Windows | NVIDIA, CUDA 13.5 조건 미충족 | Vulkan (앱에 포함) | Vulkan |
+| Windows | AMD·Intel | Vulkan (앱에 포함) | Vulkan |
+| Windows | AMD, Vulkan 사용 불가·ROCm 사용 가능 | CPU | ROCm |
+| Linux | NVIDIA, CUDA 13.5 조건 충족 | CPU | CUDA 13.5 |
+| Linux | NVIDIA, CUDA 13.5 조건 미충족 | Vulkan | Vulkan |
+| Linux | AMD·Intel | Vulkan | Vulkan |
+| Linux | AMD, Vulkan 사용 불가·ROCm 사용 가능 | CPU | CPU |
+| 공통 | 지원 GPU 또는 드라이버 없음 | CPU | CPU |
+
+- CUDA 13.5 조건: 드라이버가 CUDA 13.5를 지원하고 GPU의 compute capability가 7.5(GTX 16 시리즈) 이상
+- 백엔드를 직접 선택해도 엔진별 대응은 같다. CUDA를 선택하면 표의 CUDA 조건 충족 행을 따르고, ROCm을 선택하면 STT는 CPU로 실행한다.
+- Windows의 CUDA 환경에서 Vulkan을 사용할 수 없으면 STT는 CPU로 실행한다.
+- GPU 실행에 실패한 엔진은 CPU로 다시 실행한다. Silero VAD와 FFmpeg는 항상 CPU를 사용한다.
+
 > **설계 원칙**:
 > 1. `whisper.cpp`와 `llama.cpp` 모두 최신 `ggml` 동적 백엔드(`ggml-cuda`, `ggml-vulkan`, `ggml-hip`, `ggml-cpu`) 아키텍처를 활용한다.
 > 2. 비전 분류(YuNet/MobileNet) 및 Silero VAD는 모델 크기가 수 MB 수준으로 CPU에서도 매우 빠르게 동작하므로, Vulkan 전용 환경 등 ONNX GPU EP가 불필요하거나 미지원인 경우 추가 대용량 라이브러리 없이 CPU로 즉시 처리한다.
 > 3. **자동 폴백 메커니즘**: 사이드카 프로세스의 종료 코드와 오류 출력에서 드라이버 불일치·초기화 실패·VRAM OOM을 감지하면 자동으로 CPU 백엔드로 전환하여 재실행하고 사용자에게 원인을 통지한다. 감지된 GPU용 빌드가 매니페스트에 없는 엔진은 그 엔진만 CPU로 실행한다.
 
+> 4. **실행 파일 출처**: 공식 릴리즈 파일을 우선 사용한다. `whisper.cpp`의 Linux Vulkan 파일은 `GeiserX/whisper-subs` 릴리즈(`whisper.cpp` `v1.9.5`를 수정 없이 빌드, glibc 2.38 이상과 AVX2 필요)를 SHA-256으로 고정해 사용한다. Windows Vulkan 파일은 `whisper.cpp` `b5907`을 직접 빌드해 `src-tauri/resources/`에 두고 Windows 설치 파일에 포함하며(`tauri.windows.conf.json`), 앱 실행 파일 옆의 `whisper-vulkan/`에서 실행한다. 내려받는 자산이 아니므로 매니페스트와 설치 인벤토리에 등록하지 않는다.
+> 5. **GPU 선택**: 장치 번호는 백엔드마다 순서가 다르므로 Vulkan 로더·CUDA·HIP 드라이버에 직접 조회하고, 표시 장치 환경 변수로 STT와 번역 엔진에 동일하게 전달한다.
+
 #### 하드웨어 자동 감지 스택
 - **공통 시스템 정보**: Rust `sysinfo` (CPU 코어, SIMD 지원 여부, 시스템 RAM)
 - **GPU 및 드라이버 탐지**:
+  - NVIDIA: CUDA 드라이버 라이브러리에서 지원 CUDA 버전(`cuDriverGetVersion`)과 GPU별 compute capability(`cuDeviceGetAttribute`)를 조회해 CUDA 13.5 사용 가능 여부를 판별
   - Windows: DXGI 어댑터 열거(벤더/모델/전용 VRAM), `nvcuda.dll`(CUDA), `vulkan-1.dll`(Vulkan), `amdhip64.dll`(ROCm/HIP) 존재 여부 확인
   - Linux: `/sys/class/drm`·PCI 장치 정보, `libcuda.so`(CUDA), `libvulkan.so.1`(Vulkan), `/dev/kfd` 및 `libamdhip64.so`(ROCm) 확인
 
 ### 2.8 온디맨드 다운로드 및 패키지 관리
 | 구분 | 기술 | 역할 |
 |---|---|---|
-| **HTTP 클라이언트** | **Rust `reqwest` (`rustls-tls`)** | 스트리밍 다운로드, HTTP `Range` 헤더 기반 이어받기(Resume), 취소 토큰(`CancellationToken`) 연동. |
-| **무결성 검증** | **`sha2`** | 다운로드 완료 후 매니페스트에 정의된 SHA-256 체크섬 검증(불일치 시 파일 폐기). |
+| **HTTP 클라이언트** | **Rust `reqwest` (`rustls-tls`)** | 스트리밍 다운로드, HTTP `Range` 헤더 기반 이어받기(Resume), 취소 토큰(`CancellationToken`) 연동. 받는 중인 파일은 `downloads/<SHA-256>.part`에 저장한다. |
+| **무결성 검증** | **`sha2`** | 다운로드 완료 후 파일 전체를 매니페스트에 정의된 SHA-256 체크섬으로 검증(불일치 시 파일 폐기). |
 | **압축 해제** | **`zip` / `tar` + `lzma-rs` / `flate2` / `zstd`** | 백엔드별 프리빌트 바이너리 아카이브 압축 해제 및 원자적(Atomic) 디렉터리 배치. |
 | **원격 카탈로그** | **버전 관리 `manifest.json`** | 미디어·AI 런타임 및 모델 URL, OS/아키텍처/백엔드 필터, 파일 크기, 권장 VRAM, 항목 간 의존성(`dependencies`), SHA-256 해시, 호환 앱 버전 정의. 통합 의존성 일괄 선택 다운로드 팝업(`F-09-4`) 및 온디맨드 다운로더의 공통 메타데이터 소스. |
 
@@ -164,7 +186,8 @@ videotool/
 │   │   ├── jobs/               # 비동기 작업 큐 및 취소 관리
 │   │   └── db/                 # SQLite 마이그레이션 및 리포지토리
 │   └── resources/
-│       └── presets/            # 기본 동영상 분류·장면 탐지 프리셋 JSON
+│       ├── presets/            # 기본 동영상 분류·장면 탐지 프리셋 JSON
+│       └── whisper-vulkan-windows-x64/  # Windows 설치 파일에 포함하는 whisper.cpp Vulkan 실행 파일
 ├── docs/
 │   ├── masterplan.md
 │   ├── functions.md
@@ -179,17 +202,18 @@ videotool/
 ├── db/
 │   └── videotool.sqlite        # 프로젝트, 사용자 사전, 다운로드 인벤토리
 ├── config/
-│   ├── settings.json           # 앱 설정, 선택된 백엔드
+│   ├── config.toml             # 앱 설정, STT 모델·언어·파라미터, 선택된 백엔드와 GPU
 │   └── presets/                # 사용자 정의 추가 프리셋
 ├── runtimes/
 │   ├── ffmpeg/                 # 온디맨드 다운로드된 FFmpeg / FFprobe 바이너리
-│   ├── whisper/                # 선택 다운로드된 백엔드별 whisper.cpp (cuda/vulkan/rocm/cpu)
-│   ├── llama/                  # 선택 다운로드된 백엔드별 llama.cpp (cuda/vulkan/rocm/cpu)
+│   ├── whisper/                # 선택 다운로드된 백엔드별 whisper.cpp (Windows: cpu, Linux: vulkan/cpu)
+│   ├── llama/                  # 선택 다운로드된 백엔드별 llama.cpp (Windows: cuda/vulkan/rocm/cpu, Linux: cuda/vulkan/cpu)
 │   └── ort/                    # ONNX Runtime 및 선택된 EP 라이브러리
 ├── models/
 │   ├── whisper/                # GGML Whisper 모델 파일
 │   ├── llm/                    # GGUF 로컬 LLM 모델 파일
 │   └── vision/                 # YuNet, 경량 분류기, Silero VAD ONNX 모델
+├── downloads/                  # 받는 중이거나 중단된 다운로드 파일(설치가 끝나면 제거)
 ├── autosave/                   # 자동 저장 기록과 아직 저장하지 않은 작업의 자동 저장 파일
 └── cache/                      # 썸네일 스트립, 오디오 파형, 미리보기 변환 파일·임시 작업 파일(앱 종료 시 비우고, 비정상 종료 후에는 다음 시작 시 비움)
 ```
@@ -213,7 +237,7 @@ videotool/
 
 | 리스크 | 대응 전략 |
 |---|---|
-| **GPU 백엔드 호환성 파편화** (특히 Windows ROCm 및 구형 드라이버) | NVIDIA→CUDA, AMD/Intel→Vulkan을 기본 권장하고 ROCm은 Vulkan을 사용할 수 없을 때만 선택한다. 모든 실행 경로에 자동 CPU 폴백을 강제한다. |
+| **GPU 백엔드 호환성 파편화** (특히 Windows ROCm 및 구형 드라이버) | NVIDIA→CUDA(13.5를 사용할 수 없으면 Vulkan), AMD/Intel→Vulkan을 기본 권장하고 ROCm은 Vulkan을 사용할 수 없을 때만 선택한다. 모든 실행 경로에 자동 CPU 폴백을 강제한다. |
 | **대용량 LLM + Whisper 동시 적재 시 VRAM 부족(OOM)** | 작업 큐에서 AI 추론 작업을 순차 실행하고, STT 완료 후 `whisper.cpp` 프로세스를 종료해 VRAM을 완전 회수한 뒤 `llama-server`를 기동한다. |
 | **무손실 모드(Stream Copy) 자르기 시 키프레임 오차 및 코덱 불일치 병합 실패** | 저장 전에 FFprobe·FFmpeg로 컷 시작 지점의 키프레임 여부와 병합할 스트림의 파라미터를 검증하고, 조건에 맞지 않으면 정밀 모드(재인코딩) 전환을 확인받는다. |
 | **로컬 LLM 번역 시 자막 세그먼트 누락 또는 번호 밀림** | `llama.cpp` JSON Schema 제약 디코딩과 청크 크기 제한(예: 15~25 세그먼트 단위)을 적용하고, ID 매핑 검증 실패 시 더 작은 청크로 분할 재시도한다. |
