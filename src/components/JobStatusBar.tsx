@@ -31,6 +31,7 @@ export function JobStatusBar() {
   const applySnapshot = useJobStore((s) => s.applySnapshot);
   const syncCurrentJob = useJobStore((s) => s.syncCurrentJob);
   const cancelJob = useJobStore((s) => s.cancelJob);
+  const setPaused = useJobStore((s) => s.setPaused);
 
   useEffect(() => {
     let active = true;
@@ -109,6 +110,15 @@ export function JobStatusBar() {
               <span className="w-10 text-right font-mono text-xs text-zinc-300">
                 {progressValue}%
               </span>
+            )}
+            {isRunning && job.downloadPaused !== undefined && (
+              <button
+                type="button"
+                onClick={() => void setPaused(!job.downloadPaused)}
+                className="rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
+              >
+                {job.downloadPaused ? "이어받기" : "일시정지"}
+              </button>
             )}
             <button
               type="button"

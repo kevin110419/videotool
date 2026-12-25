@@ -42,6 +42,11 @@ impl InstalledAsset {
 
 pub fn upsert_installed_asset(db: &Database, asset: &InstalledAsset) -> Result<(), RuntimeError> {
     db.with_conn(|conn| {
+        // 같은 폴더에 다른 자산을 설치하면 이전 자산의 파일은 남아 있지 않다.
+        conn.execute(
+            "DELETE FROM installed_assets WHERE install_dir = ?1 AND asset_id <> ?2",
+            params![asset.install_dir, asset.asset_id],
+        )?;
         conn.execute(
             "
             INSERT INTO installed_assets (

@@ -1,7 +1,11 @@
 import { create } from "zustand";
 import { immer } from "zustand/middleware/immer";
 import { isTauriRuntime } from "../services/ipc";
-import { cancelCurrentJob, getCurrentJob } from "../services/jobs";
+import {
+  cancelCurrentJob,
+  getCurrentJob,
+  setDownloadPaused,
+} from "../services/jobs";
 import type { JobSnapshot } from "../types/jobs";
 
 export interface JobStoreState {
@@ -11,6 +15,7 @@ export interface JobStoreState {
   applySnapshot: (snapshot: JobSnapshot) => void;
   syncCurrentJob: () => Promise<void>;
   cancelJob: () => Promise<void>;
+  setPaused: (paused: boolean) => Promise<void>;
   clearError: () => void;
 }
 
@@ -69,6 +74,22 @@ export const useJobStore = create<JobStoreState>()(
             err instanceof Error
               ? err.message
               : "작업을 취소하지 못했습니다.";
+        });
+      }
+    },
+
+    setPaused: async (paused) => {
+      set((state) => {
+        state.error = null;
+      });
+      try {
+        await setDownloadPaused(paused);
+      } catch (err) {
+        set((state) => {
+          state.error =
+            err instanceof Error
+              ? err.message
+              : "다운로드 상태를 바꾸지 못했습니다.";
         });
       }
     },

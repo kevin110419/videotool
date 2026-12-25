@@ -27,7 +27,8 @@ use videotool_lib::runtime::hardware::{
 };
 use videotool_lib::runtime::inventory::{upsert_installed_asset, InstalledAsset};
 use videotool_lib::runtime::manifest::{
-    AssetKind, RuntimeComponent, DEFAULT_LLM_MODEL_ID, DEFAULT_WHISPER_MODEL_ID,
+    AssetKind, RuntimeComponent, DEFAULT_LLM_MODEL_ID, DEFAULT_SILERO_VAD_MODEL_ID,
+    DEFAULT_WHISPER_MODEL_ID,
 };
 use videotool_lib::runtime::RuntimeManager;
 use videotool_lib::stt::audio::{extract_audio_16k_mono_wav, read_wav_pcm_f32, write_wav_pcm_f32, STT_SAMPLE_RATE};
@@ -537,7 +538,7 @@ fn register_host_ort_and_silero_vad(db: &Database) -> Option<(PathBuf, PathBuf)>
     upsert_installed_asset(
         db,
         &InstalledAsset {
-            asset_id: "silero-vad-host".to_string(),
+            asset_id: DEFAULT_SILERO_VAD_MODEL_ID.to_string(),
             kind: AssetKind::Model,
             component: RuntimeComponent::VisionModel,
             backend: None,
@@ -886,6 +887,7 @@ entropy_threshold = 2.4
                         &out_prefix,
                         &loaded_cfg.config.whisper,
                         true,
+                        None,
                         50,
                         95,
                     )
@@ -897,6 +899,7 @@ entropy_threshold = 2.4
                         detected_language: transcript.detected_language.clone(),
                         detected_language_label: "영어 (en)".to_string(),
                         segments,
+                        vad_enabled: true,
                         speech_windows_count: windows.len(),
                         speech_duration_ms: time_map.total_speech_ms(),
                         total_audio_ms: total_ms,

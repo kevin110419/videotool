@@ -239,6 +239,8 @@ fn cpu_only_runtime() -> RuntimeManager {
         gpus: Vec::new(),
         drivers: DriverCapabilities {
             cuda_available: false,
+            cuda_driver_version: None,
+            cuda_compute_capability: None,
             vulkan_available: false,
             rocm_available: false,
         },
@@ -266,6 +268,8 @@ fn cuda_gpu_runtime() -> RuntimeManager {
         }],
         drivers: DriverCapabilities {
             cuda_available: true,
+            cuda_driver_version: Some(13_050),
+            cuda_compute_capability: Some(89),
             vulkan_available: true,
             rocm_available: false,
         },

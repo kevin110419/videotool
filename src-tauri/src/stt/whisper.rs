@@ -1,6 +1,7 @@
 use crate::config::WhisperConfig;
 use crate::jobs::{JobContext, JobError};
 use crate::media::hide_console_window;
+use crate::runtime::devices::GpuEnv;
 use crate::stt::SttError;
 use serde::Deserialize;
 use std::fs;
@@ -44,7 +45,7 @@ pub fn build_whisper_args(
         "-f".to_string(),
         wav_path.to_string_lossy().into_owned(),
         "-l".to_string(),
-        "auto".to_string(),
+        config.language.clone(),
         "-oj".to_string(),
         "-of".to_string(),
         output_prefix.to_string_lossy().into_owned(),
@@ -70,6 +71,14 @@ pub fn build_whisper_args(
 
     args.push("-et".to_string());
     args.push(format!("{:.2}", config.entropy_threshold));
+
+    args.push("-lpt".to_string());
+    args.push(format!("{:.2}", config.logprob_threshold));
+
+    if !config.use_previous_context {
+        args.push("-mc".to_string());
+        args.push("0".to_string());
+    }
 
     if force_cpu {
         args.push("-ng".to_string());
@@ -242,6 +251,7 @@ pub async fn execute_whisper_cli(
     output_prefix: &Path,
     config: &WhisperConfig,
     force_cpu: bool,
+    gpu_env: Option<GpuEnv>,
     progress_start: u8,
     progress_end: u8,
 ) -> Result<WhisperTranscript, WhisperExecError> {
@@ -256,6 +266,7 @@ pub async fn execute_whisper_cli(
         cmd.current_dir(bin_dir);
     }
     cmd.args(&args);
+    cmd.envs(gpu_env);
 
     let span = u16::from(progress_end.saturating_sub(progress_start));
     let mut last_reported = progress_start;
@@ -310,6 +321,10 @@ mod tests {
             temperature: 0.25,
             no_speech_threshold: 0.55,
             entropy_threshold: 2.8,
+            logprob_threshold: -0.75,
+            use_previous_context: false,
+            language: "ko".to_string(),
+            ..WhisperConfig::default()
         };
         let args = build_whisper_args(
             &PathBuf::from("models/ggml-large-v3-turbo-q8_0.bin"),
@@ -319,7 +334,9 @@ mod tests {
             false,
         );
 
-        assert!(args.windows(2).any(|w| w == ["-l", "auto"]));
+        assert!(args.windows(2).any(|w| w == ["-l", "ko"]));
+        assert!(args.windows(2).any(|w| w == ["-lpt", "-0.75"]));
+        assert!(args.windows(2).any(|w| w == ["-mc", "0"]));
         assert!(args.contains(&"-oj".to_string()));
         assert!(args.contains(&"-pp".to_string()));
         assert!(args.windows(2).any(|w| w == ["-t", "6"]));
@@ -339,6 +356,8 @@ mod tests {
             true,
         );
         assert!(!default_args.contains(&"-t".to_string()));
+        assert!(!default_args.contains(&"-mc".to_string()));
+        assert!(default_args.windows(2).any(|w| w == ["-l", "auto"]));
         assert!(default_args.contains(&"-ng".to_string()));
     }
 

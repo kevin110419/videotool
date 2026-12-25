@@ -1,5 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { AppBootstrap, IpcError, IpcResponse } from "../types/ipc";
+import type {
+  AppBootstrap,
+  AppConfig,
+  IpcError,
+  IpcResponse,
+} from "../types/ipc";
 
 export class IpcClientError extends Error {
   readonly code: string;
@@ -30,6 +35,13 @@ export async function invokeIpc<T>(
 
 export function getAppBootstrap(): Promise<AppBootstrap> {
   return invokeIpc<AppBootstrap>("get_app_bootstrap");
+}
+
+export function saveSttSettings(
+  vad: AppConfig["vad"],
+  whisper: AppConfig["whisper"],
+): Promise<AppBootstrap> {
+  return invokeIpc<AppBootstrap>("save_stt_settings", { vad, whisper });
 }
 
 export function reloadAppConfig(): Promise<AppBootstrap> {

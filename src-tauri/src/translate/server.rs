@@ -1,4 +1,5 @@
 use crate::jobs::{configure_command_for_tree_kill, terminate_process_tree, JobContext};
+use crate::runtime::devices::GpuEnv;
 use crate::translate::chunker::DEFAULT_N_CTX;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -92,6 +93,7 @@ impl LlamaServerGuard {
         server_bin: &Path,
         model_path: &Path,
         force_cpu: bool,
+        gpu_env: Option<GpuEnv>,
     ) -> Result<Self, ServerCallError> {
         Self::start_with_timeout(
             ctx,
@@ -99,6 +101,7 @@ impl LlamaServerGuard {
             model_path,
             DEFAULT_N_CTX,
             force_cpu,
+            gpu_env,
             DEFAULT_STARTUP_TIMEOUT,
         )
         .await
@@ -110,6 +113,7 @@ impl LlamaServerGuard {
         model_path: &Path,
         n_ctx: u32,
         force_cpu: bool,
+        gpu_env: Option<GpuEnv>,
         startup_timeout: Duration,
     ) -> Result<Self, ServerCallError> {
         if ctx.is_cancelled() {
@@ -128,7 +132,8 @@ impl LlamaServerGuard {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .args(&args);
+            .args(&args)
+            .envs(gpu_env);
 
         if let Some(bin_dir) = server_bin.parent() {
             cmd.current_dir(bin_dir);

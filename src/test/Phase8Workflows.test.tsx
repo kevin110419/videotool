@@ -114,6 +114,7 @@ describe("Phase 8 release UI and independent workflows regression", () => {
               schemaVersion: 1,
               general: { defaultWorkspace: "edit" },
               vad: {
+                enabled: true,
                 threshold: 0.5,
                 minSpeechMs: 250,
                 minSilenceMs: 500,
@@ -121,12 +122,16 @@ describe("Phase 8 release UI and independent workflows regression", () => {
                 maxSpeechS: 30.0,
               },
               whisper: {
+                model: "whisper-large-v3-turbo-q8_0",
+                language: "auto",
                 threads: 0,
                 beamSize: 5,
                 bestOf: 5,
                 temperature: 0.0,
                 noSpeechThreshold: 0.6,
                 entropyThreshold: 2.4,
+                logprobThreshold: -1,
+                usePreviousContext: true,
               },
             },
             configRecovered: false,
@@ -177,7 +182,6 @@ describe("Phase 8 release UI and independent workflows regression", () => {
               selectionReason: "CPU 폴백",
             },
             activeBackend: "cpu",
-            installedAssets: [],
             manifestSource: "built-in",
           },
         });

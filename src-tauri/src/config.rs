@@ -1,3 +1,6 @@
+use crate::paths::write_atomic;
+use crate::runtime::hardware::BackendKind;
+use crate::runtime::manifest::{is_safe_asset_id, DEFAULT_WHISPER_MODEL_ID};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::ErrorKind;
@@ -7,7 +10,7 @@ use toml::Value;
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 
-// PRESET-04 확정: Silero VAD 5종 + Whisper 추론/환각 억제 6종 허용 범위
+// PRESET-04·PRESET-08 확정: VAD 및 Whisper 추론/환각 억제 항목의 허용 범위
 const VAD_THRESHOLD_MIN: f64 = 0.05;
 const VAD_THRESHOLD_MAX: f64 = 0.95;
 const VAD_MIN_SPEECH_MS_MIN: u32 = 50;
@@ -28,6 +31,12 @@ const WHISPER_NO_SPEECH_THOLD_MIN: f64 = 0.0;
 const WHISPER_NO_SPEECH_THOLD_MAX: f64 = 1.0;
 const WHISPER_ENTROPY_THOLD_MIN: f64 = 0.0;
 const WHISPER_ENTROPY_THOLD_MAX: f64 = 10.0;
+const WHISPER_LOGPROB_THOLD_MIN: f64 = -10.0;
+const WHISPER_LOGPROB_THOLD_MAX: f64 = 0.0;
+/// PRESET-08 확정: 자동 인식과 수동 지정할 수 있는 원본 언어
+const WHISPER_LANGUAGES: [&str; 14] = [
+    "auto", "ko", "en", "ja", "zh", "es", "fr", "de", "ru", "pt", "it", "vi", "th", "id",
+];
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -43,6 +52,8 @@ pub enum ConfigError {
         #[source]
         source: std::io::Error,
     },
+    #[error("허용되지 않는 값이 있어 저장하지 않았습니다: {0}")]
+    Invalid(String),
     #[error("설정 파일 쓰기 실패 ({path}): {source}")]
     Write {
         path: PathBuf,
@@ -95,6 +106,8 @@ impl Default for GeneralConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VadConfig {
+    /// 끄면 무음을 제거하지 않고 전체 음성을 인식한다.
+    pub enabled: bool,
     pub threshold: f64,
     pub min_speech_ms: u32,
     pub min_silence_ms: u32,
@@ -105,6 +118,7 @@ pub struct VadConfig {
 impl Default for VadConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             threshold: 0.5,
             min_speech_ms: 250,
             min_silence_ms: 500,
@@ -117,23 +131,33 @@ impl Default for VadConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WhisperConfig {
+    /// 매니페스트의 Whisper 모델 자산 ID
+    pub model: String,
+    /// `auto` 또는 원본 언어 코드
+    pub language: String,
     pub threads: u32,
     pub beam_size: u32,
     pub best_of: u32,
     pub temperature: f64,
     pub no_speech_threshold: f64,
     pub entropy_threshold: f64,
+    pub logprob_threshold: f64,
+    pub use_previous_context: bool,
 }
 
 impl Default for WhisperConfig {
     fn default() -> Self {
         Self {
+            model: DEFAULT_WHISPER_MODEL_ID.to_string(),
+            language: "auto".to_string(),
             threads: 0,
             beam_size: 5,
             best_of: 5,
             temperature: 0.0,
             no_speech_threshold: 0.6,
             entropy_threshold: 2.4,
+            logprob_threshold: -1.0,
+            use_previous_context: true,
         }
     }
 }
@@ -149,6 +173,12 @@ pub struct MediaConfig {
 pub struct RuntimeConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest_url: Option<String>,
+    /// 비어 있으면 권장 백엔드를 자동으로 사용한다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<BackendKind>,
+    /// 사용할 GPU 이름. 비어 있으면 자동으로 선택한다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -320,7 +350,17 @@ fn parse_and_validate(root: &toml::map::Map<String, Value>) -> (AppConfig, Vec<S
         }
     }
 
+    // 이전 버전의 파일에 없는 항목은 안내 없이 기본값을 쓴다.
     if let Some(vad) = root.get("vad").and_then(Value::as_table) {
+        match vad.get("enabled") {
+            None => {}
+            Some(Value::Boolean(v)) => config.vad.enabled = *v,
+            Some(_) => notes.push(
+                "vad.enabled 값이 true 또는 false가 아니어서 기본값(true)으로 복구했습니다."
+                    .to_string(),
+            ),
+        }
+
         match extract_number(vad.get("threshold")) {
             Some(v) if (VAD_THRESHOLD_MIN..=VAD_THRESHOLD_MAX).contains(&v) => {
                 config.vad.threshold = v;
@@ -375,6 +415,50 @@ fn parse_and_validate(root: &toml::map::Map<String, Value>) -> (AppConfig, Vec<S
     }
 
     if let Some(whisper) = root.get("whisper").and_then(Value::as_table) {
+        match whisper.get("model").map(|v| v.as_str().map(str::trim)) {
+            None => {}
+            Some(Some(id)) if is_safe_asset_id(id) => config.whisper.model = id.to_string(),
+            Some(_) => notes.push(format!(
+                "whisper.model 값이 올바른 모델 ID가 아니어서 기본값(\"{}\")으로 복구했습니다.",
+                defaults.whisper.model
+            )),
+        }
+
+        match whisper.get("language").map(|v| v.as_str().map(str::trim)) {
+            None => {}
+            Some(Some(code)) if WHISPER_LANGUAGES.contains(&code) => {
+                config.whisper.language = code.to_string();
+            }
+            Some(_) => notes.push(format!(
+                "whisper.language 값은 {} 중 하나여야 하므로 기본값(\"auto\")으로 복구했습니다.",
+                WHISPER_LANGUAGES.join(", ")
+            )),
+        }
+
+        match whisper.get("use_previous_context") {
+            None => {}
+            Some(Value::Boolean(v)) => config.whisper.use_previous_context = *v,
+            Some(_) => notes.push(
+                "whisper.use_previous_context 값이 true 또는 false가 아니어서 기본값(true)으로 복구했습니다."
+                    .to_string(),
+            ),
+        }
+
+        match whisper.get("logprob_threshold").map(|v| extract_number(Some(v))) {
+            None => {}
+            Some(Some(v))
+                if (WHISPER_LOGPROB_THOLD_MIN..=WHISPER_LOGPROB_THOLD_MAX).contains(&v) =>
+            {
+                config.whisper.logprob_threshold = v;
+            }
+            Some(_) => notes.push(format!(
+                "whisper.logprob_threshold 값이 허용 범위({}..={})를 벗어나 기본값({})으로 복구했습니다.",
+                WHISPER_LOGPROB_THOLD_MIN,
+                WHISPER_LOGPROB_THOLD_MAX,
+                defaults.whisper.logprob_threshold
+            )),
+        }
+
         match extract_u32(whisper.get("threads")) {
             Some(v) if v <= WHISPER_THREADS_MAX => {
                 config.whisper.threads = v;
@@ -459,6 +543,28 @@ fn parse_and_validate(root: &toml::map::Map<String, Value>) -> (AppConfig, Vec<S
                     ),
                 }
             }
+            if let Some(backend_val) = runtime.get("backend") {
+                match backend_val.as_str().map(str::trim) {
+                    Some("" | "auto") => config.runtime.backend = None,
+                    Some(value) if BackendKind::parse(value).is_some() => {
+                        config.runtime.backend = BackendKind::parse(value);
+                    }
+                    _ => notes.push(
+                        "runtime.backend 값은 auto, cuda, vulkan, rocm, cpu 중 하나여야 하므로 auto로 복구했습니다."
+                            .to_string(),
+                    ),
+                }
+            }
+            if let Some(gpu_val) = runtime.get("gpu") {
+                match gpu_val.as_str().map(str::trim) {
+                    Some("") => config.runtime.gpu = None,
+                    Some(name) => config.runtime.gpu = Some(name.to_string()),
+                    None => notes.push(
+                        "runtime.gpu 값이 문자열이 아니어서 자동 선택으로 복구했습니다."
+                            .to_string(),
+                    ),
+                }
+            }
         } else {
             notes.push("[runtime] 섹션 형식이 올바르지 않아 기본값으로 복구했습니다.".to_string());
         }
@@ -484,9 +590,30 @@ fn extract_u32(value: Option<&Value>) -> Option<u32> {
     u32::try_from(raw).ok()
 }
 
+/// 설정 화면에서 바꾼 값을 저장한다. 텍스트 편집기로 바꾼 다른 값을 덮어쓰지 않도록 저장 직전에 다시 읽는다.
+pub fn update_config(
+    path: &Path,
+    change: impl FnOnce(&mut AppConfig),
+) -> Result<ConfigLoadResult, ConfigError> {
+    let mut loaded = load_or_init_config(path)?;
+    change(&mut loaded.config);
+
+    // 파일에서 읽을 때와 같은 기준으로 검사해, 저장한 값이 다음 실행에서 되돌아가지 않게 한다.
+    let rendered = render_config_toml(&loaded.config);
+    let problems = match toml::from_str::<Value>(&rendered) {
+        Ok(Value::Table(root)) => parse_and_validate(&root).1,
+        _ => vec!["설정 파일로 저장할 수 없는 값이 있습니다.".to_string()],
+    };
+    if !problems.is_empty() {
+        return Err(ConfigError::Invalid(problems.join(" ")));
+    }
+    write_config_file(path, &loaded.config)?;
+    Ok(loaded)
+}
+
 fn write_config_file(path: &Path, config: &AppConfig) -> Result<(), ConfigError> {
     let rendered = render_config_toml(config);
-    fs::write(path, rendered).map_err(|source| ConfigError::Write {
+    write_atomic(path, rendered.as_bytes()).map_err(|source| ConfigError::Write {
         path: path.to_path_buf(),
         source,
     })
@@ -514,6 +641,8 @@ default_workspace = "{default_workspace}"
 ffmpeg_dir = "{ffmpeg_dir}"
 
 [vad]
+# VAD 사용 여부 (false면 전체 음성을 그대로 인식)
+enabled = {vad_enabled}
 # Silero VAD 발화 판정 임계값 (0.05 ~ 0.95)
 threshold = {threshold}
 # 최소 발화 길이 (밀리초, 50 ~ 5000)
@@ -526,6 +655,10 @@ speech_pad_ms = {speech_pad_ms}
 max_speech_s = {max_speech_s}
 
 [whisper]
+# 사용할 Whisper 모델 ID (설정 화면에서 선택 가능)
+model = "{model}"
+# 원본 언어: "auto"(자동 인식) | {languages}
+language = "{language}"
 # 추론 스레드 수 (0 = 자동, 0 ~ 128)
 threads = {threads}
 # 빔 탐색 크기 (1 ~ 16)
@@ -538,28 +671,50 @@ temperature = {temperature}
 no_speech_threshold = {no_speech_threshold}
 # 반복 환각 억제 엔트로피 임계값 (0.0 ~ 10.0)
 entropy_threshold = {entropy_threshold}
+# 평균 로그 확률 임계값 (-10.0 ~ 0.0)
+logprob_threshold = {logprob_threshold}
+# 이전 문맥 사용 여부 (false면 구간마다 독립적으로 인식)
+use_previous_context = {use_previous_context}
 
 [runtime]
 # 원격 자산 카탈로그(manifest.json) URL 오버라이드 (비워두면 내장 카탈로그 사용)
 manifest_url = "{manifest_url}"
+# AI 추론 백엔드: "auto" | "cuda" | "vulkan" | "rocm" | "cpu"
+backend = "{backend}"
+# 사용할 GPU 이름 (비워두면 자동 선택, 설정 화면에 표시되는 이름과 같아야 함)
+gpu = "{gpu}"
 "#,
         schema_version = config.schema_version,
         default_workspace = config.general.default_workspace.as_str(),
         ffmpeg_dir = escaped_ffmpeg_dir,
+        vad_enabled = config.vad.enabled,
         threshold = config.vad.threshold,
         min_speech_ms = config.vad.min_speech_ms,
         min_silence_ms = config.vad.min_silence_ms,
         speech_pad_ms = config.vad.speech_pad_ms,
         max_speech_s = config.vad.max_speech_s,
+        model = config.whisper.model,
+        languages = WHISPER_LANGUAGES[1..].join(" | "),
+        language = config.whisper.language,
         threads = config.whisper.threads,
         beam_size = config.whisper.beam_size,
         best_of = config.whisper.best_of,
         temperature = config.whisper.temperature,
         no_speech_threshold = config.whisper.no_speech_threshold,
         entropy_threshold = config.whisper.entropy_threshold,
+        logprob_threshold = config.whisper.logprob_threshold,
+        use_previous_context = config.whisper.use_previous_context,
         manifest_url = config
             .runtime
             .manifest_url
+            .as_deref()
+            .unwrap_or("")
+            .replace('\\', "\\\\")
+            .replace('"', "\\\""),
+        backend = config.runtime.backend.map_or("auto", |b| b.as_str()),
+        gpu = config
+            .runtime
+            .gpu
             .as_deref()
             .unwrap_or("")
             .replace('\\', "\\\\")
@@ -721,6 +876,90 @@ entropy_threshold = 2.6
         let reloaded = load_or_init_config(&path).expect("reload repaired");
         assert!(!reloaded.recovered);
         assert_eq!(reloaded.config, result.config);
+    }
+
+    #[test]
+    fn saved_settings_survive_reloading_and_text_editing() {
+        let temp = TempDir::new().expect("temp dir");
+        let path = temp.path().join("config.toml");
+
+        let saved = update_config(&path, |config| {
+            config.runtime.backend = Some(BackendKind::Vulkan);
+            config.runtime.gpu = Some(r#"GPU "A" \ B"#.to_string());
+            config.vad.enabled = false;
+            config.whisper.model = "whisper-base-q8_0".to_string();
+            config.whisper.language = "ko".to_string();
+            config.whisper.logprob_threshold = -0.5;
+            config.whisper.use_previous_context = false;
+        })
+        .expect("save config");
+        let loaded = load_or_init_config(&path).expect("reload config");
+        assert!(!loaded.recovered);
+        assert_eq!(loaded.config, saved.config);
+
+        // 텍스트 편집기로 바꾼 값은 설정 화면에서 다른 항목을 저장해도 유지된다.
+        let raw = fs::read_to_string(&path).expect("read config");
+        fs::write(&path, raw.replace("beam_size = 5", "beam_size = 3")).expect("edit config");
+        let updated = update_config(&path, |config| config.vad.threshold = 0.7).expect("update");
+        assert_eq!(updated.config.whisper.beam_size, 3);
+        assert_eq!(updated.config.whisper.model, "whisper-base-q8_0");
+
+        // 허용 범위를 벗어난 값은 저장하지 않는다.
+        let before = fs::read(&path).expect("read config");
+        for change in [
+            (|config: &mut AppConfig| config.whisper.beam_size = 99) as fn(&mut AppConfig),
+            |config| config.whisper.logprob_threshold = 0.1,
+            |config| config.whisper.language = "xx".to_string(),
+            |config| config.whisper.model = "../model".to_string(),
+        ] {
+            assert!(matches!(
+                update_config(&path, change),
+                Err(ConfigError::Invalid(_))
+            ));
+        }
+        assert_eq!(fs::read(&path).expect("read config"), before);
+    }
+
+    #[test]
+    fn config_from_v1_1_0_loads_without_recovery() {
+        let temp = TempDir::new().expect("temp dir");
+        let path = temp.path().join("config.toml");
+        fs::write(&path, include_str!("../tests/fixtures/config-v1.1.0.toml"))
+            .expect("write config");
+
+        let loaded = load_or_init_config(&path).expect("load previous config");
+        assert!(!loaded.recovered, "{:?}", loaded.recovery_notes);
+        assert_eq!(loaded.config, AppConfig::default());
+
+        for (invalid, expected_note) in [
+            ("[vad]\nenabled = 1", "vad.enabled"),
+            ("[whisper]\nmodel = \"a/b\"", "whisper.model"),
+            ("[whisper]\nlanguage = \"한국어\"", "whisper.language"),
+            (
+                "[whisper]\nlogprob_threshold = 3",
+                "whisper.logprob_threshold",
+            ),
+            (
+                "[whisper]\nuse_previous_context = \"no\"",
+                "whisper.use_previous_context",
+            ),
+            ("[runtime]\nbackend = \"metal\"", "runtime.backend"),
+        ] {
+            let section = invalid.lines().next().expect("section");
+            let raw = include_str!("../tests/fixtures/config-v1.1.0.toml")
+                .replace("\r\n", "\n")
+                .replacen(section, invalid, 1);
+            fs::write(&path, raw).expect("write invalid config");
+            let loaded = load_or_init_config(&path).expect("recover invalid value");
+            assert_eq!(
+                loaded.recovery_notes.len(),
+                1,
+                "{:?}",
+                loaded.recovery_notes
+            );
+            assert!(loaded.recovery_notes[0].contains(expected_note));
+            assert_eq!(loaded.config, AppConfig::default());
+        }
     }
 
     #[test]

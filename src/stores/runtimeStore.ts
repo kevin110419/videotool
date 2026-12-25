@@ -5,8 +5,13 @@ import {
   dismissFallbackNotice,
   getRuntimeStatus,
   refreshHardwareDetection,
+  setRuntimeSelection,
 } from "../services/runtime";
-import type { FallbackEvent, RuntimeStatusSnapshot } from "../types/runtime";
+import type {
+  BackendKind,
+  FallbackEvent,
+  RuntimeStatusSnapshot,
+} from "../types/runtime";
 
 export interface RuntimeStoreState {
   status: RuntimeStatusSnapshot | null;
@@ -14,6 +19,10 @@ export interface RuntimeStoreState {
   error: string | null;
   loadRuntimeStatus: () => Promise<void>;
   refreshHardware: () => Promise<void>;
+  selectRuntime: (
+    backend: BackendKind | null,
+    gpu: string | null,
+  ) => Promise<void>;
   applyFallbackEvent: (event: FallbackEvent) => void;
   dismissFallback: () => Promise<void>;
 }
@@ -78,10 +87,36 @@ export const useRuntimeStore = create<RuntimeStoreState>()(
       }
     },
 
+    selectRuntime: async (backend, gpu) => {
+      set((state) => {
+        state.loading = true;
+        state.error = null;
+      });
+
+      try {
+        const snapshot = await setRuntimeSelection(backend, gpu);
+        set((state) => {
+          state.status = snapshot;
+          state.loading = false;
+        });
+      } catch (err) {
+        set((state) => {
+          state.loading = false;
+          state.error =
+            err instanceof Error
+              ? err.message
+              : "백엔드와 GPU 선택을 저장하지 못했습니다.";
+        });
+      }
+    },
+
     applyFallbackEvent: (event) =>
       set((state) => {
         if (state.status) {
-          if (event.failureKind !== "runtime_missing") {
+          if (
+            event.failureKind !== "runtime_missing" &&
+            event.fromBackend === state.status.activeBackend
+          ) {
             state.status.activeBackend = event.toBackend;
           }
           state.status.lastFallback = event;

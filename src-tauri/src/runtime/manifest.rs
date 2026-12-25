@@ -327,6 +327,19 @@ pub fn validate_relative_path(path: &Path) -> Result<(), RuntimeError> {
     Ok(())
 }
 
+/// 필요한 자산. 런타임은 실행 환경에 맞는 항목을 찾고, 모델은 같은 종류가 여러 개 있으므로 ID로 지정한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssetRef<'a> {
+    Runtime(RuntimeComponent, BackendKind),
+    Model(&'a str),
+}
+
+impl ManifestAsset {
+    pub fn supports(&self, os: TargetOs, arch: TargetArch) -> bool {
+        self.os.is_none_or(|target| target == os) && self.arch.is_none_or(|target| target == arch)
+    }
+}
+
 /// 대상 OS·아키텍처·백엔드 조건에 정확히 일치하는 매니페스트 자산을 선택한다.
 pub fn match_asset<'a>(
     catalog: &'a ManifestCatalog,
@@ -336,18 +349,8 @@ pub fn match_asset<'a>(
     backend: Option<BackendKind>,
 ) -> Option<&'a ManifestAsset> {
     catalog.assets.iter().find(|asset| {
-        if asset.component != component {
+        if asset.component != component || !asset.supports(os, arch) {
             return false;
-        }
-        if let Some(target_os) = asset.os {
-            if target_os != os {
-                return false;
-            }
-        }
-        if let Some(target_arch) = asset.arch {
-            if target_arch != arch {
-                return false;
-            }
         }
         match (component.is_backend_specific(), backend) {
             (true, Some(requested)) => asset.backend == Some(requested),
@@ -364,28 +367,37 @@ pub const DEFAULT_SILERO_VAD_MODEL_ID: &str = "silero-vad-v6.3";
 /// 기본 로컬 LLM 번역 GGUF 모델 자산 ID (`PRESET-05`: Qwen3.5-9B, Q4_K_M)
 pub const DEFAULT_LLM_MODEL_ID: &str = "llm-qwen3.5-9b-q4_k_m";
 
+fn whisper_model(
+    id: &str,
+    version: &str,
+    file_name: &str,
+    sha256: &str,
+    size_bytes: u64,
+) -> ManifestAsset {
+    ManifestAsset {
+        id: id.to_string(),
+        kind: AssetKind::Model,
+        component: RuntimeComponent::WhisperModel,
+        version: version.to_string(),
+        os: None,
+        arch: None,
+        backend: None,
+        url: format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{file_name}"),
+        sha256: sha256.to_string(),
+        size_bytes,
+        archive_format: ArchiveFormat::Raw,
+        recommended_vram_mb: None,
+        entrypoint: Some(file_name.to_string()),
+        companion_archives: Vec::new(),
+    }
+}
+
 /// 내장 기본 자산 카탈로그.
-/// Phase 6 STT(whisper.cpp, large-v3-turbo-q8_0, ONNX Runtime CPU, Silero VAD v6.3) 및
-/// Phase 7 번역(llama.cpp b13563, Qwen3.5-9B-Q4_K_M)을 공식 릴리즈 URL·SHA-256으로 고정한다.
+/// STT(whisper.cpp, Whisper 모델, ONNX Runtime CPU, Silero VAD v6.3) 및
+/// 번역(llama.cpp b13563, Qwen3.5-9B-Q4_K_M)을 공식 릴리즈 URL·SHA-256으로 고정한다.
 pub fn default_catalog() -> ManifestCatalog {
     let assets = vec![
-        // whisper.cpp 공식 릴리즈 (ggml-org/whisper.cpp b5907)
-        ManifestAsset {
-            id: "whisper-cuda-windows-x86_64".to_string(),
-            kind: AssetKind::Runtime,
-            component: RuntimeComponent::Whisper,
-            version: "b5907".to_string(),
-            os: Some(TargetOs::Windows),
-            arch: Some(TargetArch::X86_64),
-            backend: Some(BackendKind::Cuda),
-            url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip".to_string(),
-            sha256: "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039".to_string(),
-            size_bytes: 735_571_214,
-            archive_format: ArchiveFormat::Zip,
-            recommended_vram_mb: Some(4096),
-            entrypoint: Some("Release/whisper-cli.exe".to_string()),
-            companion_archives: Vec::new(),
-        },
+        // whisper.cpp 공식 릴리즈 (ggml-org/whisper.cpp b5907). Windows Vulkan 파일은 앱에 포함한다.
         ManifestAsset {
             id: "whisper-cpu-windows-x86_64".to_string(),
             kind: AssetKind::Runtime,
@@ -418,23 +430,59 @@ pub fn default_catalog() -> ManifestCatalog {
             entrypoint: Some("whisper-bin-ubuntu-x64/whisper-cli".to_string()),
             companion_archives: Vec::new(),
         },
-        // PRESET-03 확정 Whisper GGML 모델 (ggerganov/whisper.cpp)
+        // whisper.cpp 공식 릴리즈에 Linux Vulkan 빌드가 없어, whisper-subs가 수정 없이 빌드한 v1.9.5를 사용한다.
         ManifestAsset {
-            id: DEFAULT_WHISPER_MODEL_ID.to_string(),
-            kind: AssetKind::Model,
-            component: RuntimeComponent::WhisperModel,
-            version: "large-v3-turbo-q8_0".to_string(),
-            os: None,
-            arch: None,
-            backend: None,
-            url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin".to_string(),
-            sha256: "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1".to_string(),
-            size_bytes: 874_188_075,
+            id: "whisper-vulkan-linux-x86_64".to_string(),
+            kind: AssetKind::Runtime,
+            component: RuntimeComponent::Whisper,
+            version: "v1.9.5".to_string(),
+            os: Some(TargetOs::Linux),
+            arch: Some(TargetArch::X86_64),
+            backend: Some(BackendKind::Vulkan),
+            url: "https://github.com/GeiserX/whisper-subs/releases/download/v4.18.0.0/whisper-cli-linux-x64-vulkan".to_string(),
+            sha256: "845bcebd53d75f50cdb2eda31874fbef0edd5167ce0876de8cb3a60ed1e34168".to_string(),
+            size_bytes: 40_220_504,
             archive_format: ArchiveFormat::Raw,
-            recommended_vram_mb: Some(2048),
-            entrypoint: Some("ggml-large-v3-turbo-q8_0.bin".to_string()),
+            recommended_vram_mb: None,
+            entrypoint: Some("whisper-cli".to_string()),
             companion_archives: Vec::new(),
         },
+        // PRESET-03·PRESET-08 확정 Whisper GGML 모델 (ggerganov/whisper.cpp)
+        whisper_model(
+            "whisper-base-q8_0",
+            "base-q8_0",
+            "ggml-base-q8_0.bin",
+            "c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9",
+            81_768_585,
+        ),
+        whisper_model(
+            "whisper-small-q8_0",
+            "small-q8_0",
+            "ggml-small-q8_0.bin",
+            "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f",
+            264_464_607,
+        ),
+        whisper_model(
+            DEFAULT_WHISPER_MODEL_ID,
+            "large-v3-turbo-q8_0",
+            "ggml-large-v3-turbo-q8_0.bin",
+            "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1",
+            874_188_075,
+        ),
+        whisper_model(
+            "whisper-large-v3-turbo-f16",
+            "large-v3-turbo-f16",
+            "ggml-large-v3-turbo.bin",
+            "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
+            1_624_555_275,
+        ),
+        whisper_model(
+            "whisper-large-v3-f16",
+            "large-v3-f16",
+            "ggml-large-v3.bin",
+            "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
+            3_095_033_483,
+        ),
         // ONNX Runtime CPU 동적 라이브러리 (microsoft/onnxruntime v1.31.1, ort api-31 호환)
         ManifestAsset {
             id: "ort-cpu-windows-x86_64".to_string(),
@@ -490,20 +538,20 @@ pub fn default_catalog() -> ManifestCatalog {
             id: "llama-cuda-windows-x86_64".to_string(),
             kind: AssetKind::Runtime,
             component: RuntimeComponent::Llama,
-            version: "b13563".to_string(),
+            version: "b13563-cuda13.5".to_string(),
             os: Some(TargetOs::Windows),
             arch: Some(TargetArch::X86_64),
             backend: Some(BackendKind::Cuda),
-            url: "https://github.com/ggml-org/llama.cpp/releases/download/b13563/llama-b13563-bin-win-cuda-12.4-x64.zip".to_string(),
-            sha256: "dced4fab3ebf0da06bf015412d7ea37efcfb0df32b9a00b2b3dc352cca8ae90d".to_string(),
-            size_bytes: 407_622_859,
+            url: "https://github.com/ggml-org/llama.cpp/releases/download/b13563/llama-b13563-bin-win-cuda-13.5-x64.zip".to_string(),
+            sha256: "4dcf5da98364d86b1debef13b1e6746db87aba67551207820f0684aeeb468c2f".to_string(),
+            size_bytes: 239_734_880,
             archive_format: ArchiveFormat::Zip,
             recommended_vram_mb: Some(7168),
             entrypoint: Some("llama-server.exe".to_string()),
             companion_archives: vec![CompanionArchive {
-                url: "https://github.com/ggml-org/llama.cpp/releases/download/b13563/cudart-llama-bin-win-cuda-12.4-x64.zip".to_string(),
-                sha256: "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6".to_string(),
-                size_bytes: 391_443_627,
+                url: "https://github.com/ggml-org/llama.cpp/releases/download/b13563/cudart-llama-bin-win-cuda-13.5-x64.zip".to_string(),
+                sha256: "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba".to_string(),
+                size_bytes: 426_314_199,
                 archive_format: ArchiveFormat::Zip,
             }],
         },
@@ -560,20 +608,20 @@ pub fn default_catalog() -> ManifestCatalog {
             id: "llama-cuda-linux-x86_64".to_string(),
             kind: AssetKind::Runtime,
             component: RuntimeComponent::Llama,
-            version: "b13563".to_string(),
+            version: "b13563-cuda13.5".to_string(),
             os: Some(TargetOs::Linux),
             arch: Some(TargetArch::X86_64),
             backend: Some(BackendKind::Cuda),
-            url: "https://github.com/ggml-org/llama.cpp/releases/download/b13563/llama-b13563-bin-ubuntu-cuda-12.8-x64.tar.gz".to_string(),
-            sha256: "4cada19ad00334dae2d44bc47395f12b933139fc7a578421184d7f4891cd6de4".to_string(),
-            size_bytes: 253_952_198,
+            url: "https://github.com/ggml-org/llama.cpp/releases/download/b13563/llama-b13563-bin-ubuntu-cuda-13.5-x64.tar.gz".to_string(),
+            sha256: "622483c95b4dd93e32c9fbacf691131d3c3f3cf86b4337ae7e74693cd6c34d54".to_string(),
+            size_bytes: 237_700_267,
             archive_format: ArchiveFormat::TarGz,
             recommended_vram_mb: Some(7168),
             entrypoint: Some("llama-b13563/llama-server".to_string()),
             companion_archives: vec![CompanionArchive {
-                url: "https://github.com/ggml-org/llama.cpp/releases/download/b13563/cudart-llama-b13563-bin-ubuntu-cuda-12.8-x64.tar.gz".to_string(),
-                sha256: "962a049891b9b38b7bf317c97f482b15f5558b78b49d680073bbde8699d7ab56".to_string(),
-                size_bytes: 594_379_626,
+                url: "https://github.com/ggml-org/llama.cpp/releases/download/b13563/cudart-llama-b13563-bin-ubuntu-cuda-13.5-x64.tar.gz".to_string(),
+                sha256: "7557b2dfba857430c3b22bd8a3a2cd9da4f874c72f536524462574890ab8f7b3".to_string(),
+                size_bytes: 444_080_217,
                 archive_format: ArchiveFormat::TarGz,
             }],
         },
@@ -630,7 +678,7 @@ pub fn default_catalog() -> ManifestCatalog {
 
     ManifestCatalog {
         schema_version: MANIFEST_SCHEMA_VERSION,
-        catalog_version: "2026.12.2".to_string(),
+        catalog_version: "2026.12.3".to_string(),
         min_app_version: Some("0.7.0".to_string()),
         assets,
     }
@@ -647,43 +695,39 @@ mod tests {
         let catalog = default_catalog();
         validate_catalog(&catalog).expect("default catalog valid");
 
-        let win_cuda = match_asset(
-            &catalog,
-            RuntimeComponent::Whisper,
-            TargetOs::Windows,
-            TargetArch::X86_64,
-            Some(BackendKind::Cuda),
-        )
-        .expect("win cuda whisper");
-        assert_eq!(win_cuda.id, "whisper-cuda-windows-x86_64");
+        // Windows의 GPU용 whisper.cpp는 앱에 포함된 Vulkan 파일이다.
+        let win_whisper = |backend| {
+            match_asset(
+                &catalog,
+                RuntimeComponent::Whisper,
+                TargetOs::Windows,
+                TargetArch::X86_64,
+                Some(backend),
+            )
+        };
+        assert!(win_whisper(BackendKind::Cuda).is_none());
         assert_eq!(
-            win_cuda.entrypoint.as_deref(),
+            win_whisper(BackendKind::Cpu)
+                .expect("win cpu whisper")
+                .entrypoint
+                .as_deref(),
             Some("Release/whisper-cli.exe")
         );
 
-        let whisper_model = match_asset(
-            &catalog,
-            RuntimeComponent::WhisperModel,
-            TargetOs::Windows,
-            TargetArch::X86_64,
-            None,
-        )
-        .expect("default whisper model");
-        assert_eq!(whisper_model.id, DEFAULT_WHISPER_MODEL_ID);
-        assert_eq!(
-            whisper_model.entrypoint.as_deref(),
-            Some("ggml-large-v3-turbo-q8_0.bin")
-        );
-
-        let vad_model = match_asset(
-            &catalog,
-            RuntimeComponent::VisionModel,
-            TargetOs::Windows,
-            TargetArch::X86_64,
-            None,
-        )
-        .expect("default silero vad model");
-        assert_eq!(vad_model.id, DEFAULT_SILERO_VAD_MODEL_ID);
+        for id in [
+            "whisper-base-q8_0",
+            "whisper-small-q8_0",
+            DEFAULT_WHISPER_MODEL_ID,
+            "whisper-large-v3-turbo-f16",
+            "whisper-large-v3-f16",
+            DEFAULT_SILERO_VAD_MODEL_ID,
+            DEFAULT_LLM_MODEL_ID,
+        ] {
+            assert!(
+                catalog.assets.iter().any(|asset| asset.id == id),
+                "{id} 모델이 카탈로그에 있어야 합니다"
+            );
+        }
 
         let win_ort = match_asset(
             &catalog,
@@ -707,6 +751,16 @@ mod tests {
         assert_eq!(win_llama_cuda.entrypoint.as_deref(), Some("llama-server.exe"));
         assert_eq!(win_llama_cuda.companion_archives.len(), 1);
 
+        let linux_whisper_vulkan = match_asset(
+            &catalog,
+            RuntimeComponent::Whisper,
+            TargetOs::Linux,
+            TargetArch::X86_64,
+            Some(BackendKind::Vulkan),
+        )
+        .expect("linux vulkan whisper asset");
+        assert_eq!(linux_whisper_vulkan.id, "whisper-vulkan-linux-x86_64");
+
         let linux_vulkan = match_asset(
             &catalog,
             RuntimeComponent::Llama,
@@ -720,20 +774,6 @@ mod tests {
         assert_eq!(
             linux_vulkan.entrypoint.as_deref(),
             Some("llama-b13563/llama-server")
-        );
-
-        let llm_model = match_asset(
-            &catalog,
-            RuntimeComponent::LlmModel,
-            TargetOs::Windows,
-            TargetArch::X86_64,
-            None,
-        )
-        .expect("default llm model");
-        assert_eq!(llm_model.id, DEFAULT_LLM_MODEL_ID);
-        assert_eq!(
-            llm_model.entrypoint.as_deref(),
-            Some("Qwen3.5-9B-Q4_K_M.gguf")
         );
     }
 

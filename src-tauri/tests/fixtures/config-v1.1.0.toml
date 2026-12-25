@@ -1,0 +1,43 @@
+# videotool 내장 설정 파일 (config.toml)
+# 메모장 등 일반 텍스트 편집기로 직접 수정할 수 있습니다.
+# 잘못된 형식이나 허용 범위를 벗어난 값이 입력되면 앱 실행 시 기본값으로 자동 복구됩니다.
+
+schema_version = 1
+
+[general]
+# 기본 시작 작업 영역: "edit" | "stt" | "translate"
+default_workspace = "edit"
+
+[media]
+# FFmpeg / FFprobe 디렉터리 경로 (비어 있으면 runtimes/ffmpeg 또는 시스템 PATH 자동 탐색)
+ffmpeg_dir = ""
+
+[vad]
+# Silero VAD 발화 판정 임계값 (0.05 ~ 0.95)
+threshold = 0.5
+# 최소 발화 길이 (밀리초, 50 ~ 5000)
+min_speech_ms = 250
+# 발화 구간 분리 최소 무음 길이 (밀리초, 50 ~ 10000)
+min_silence_ms = 500
+# 발화 전후 패딩 (밀리초, 0 ~ 2000)
+speech_pad_ms = 200
+# 단일 발화 청크 최대 길이 (초, 5.0 ~ 120.0)
+max_speech_s = 30
+
+[whisper]
+# 추론 스레드 수 (0 = 자동, 0 ~ 128)
+threads = 0
+# 빔 탐색 크기 (1 ~ 16)
+beam_size = 5
+# 샘플링 후보 수 (1 ~ 16)
+best_of = 5
+# 디코딩 온도 (0.0 ~ 1.0)
+temperature = 0
+# 무음 판정 임계값 (0.0 ~ 1.0)
+no_speech_threshold = 0.6
+# 반복 환각 억제 엔트로피 임계값 (0.0 ~ 10.0)
+entropy_threshold = 2.4
+
+[runtime]
+# 원격 자산 카탈로그(manifest.json) URL 오버라이드 (비워두면 내장 카탈로그 사용)
+manifest_url = ""

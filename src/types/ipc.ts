@@ -19,6 +19,7 @@ export interface AppConfig {
     ffmpegDir: string;
   };
   vad: {
+    enabled: boolean;
     threshold: number;
     minSpeechMs: number;
     minSilenceMs: number;
@@ -26,15 +27,21 @@ export interface AppConfig {
     maxSpeechS: number;
   };
   whisper: {
+    model: string;
+    language: string;
     threads: number;
     beamSize: number;
     bestOf: number;
     temperature: number;
     noSpeechThreshold: number;
     entropyThreshold: number;
+    logprobThreshold: number;
+    usePreviousContext: boolean;
   };
   runtime?: {
     manifestUrl?: string;
+    backend?: string;
+    gpu?: string;
   };
 }
 
@@ -45,6 +52,7 @@ export interface AppBootstrap {
   configPath: string;
   dbSchemaVersion: number;
   config: AppConfig;
+  defaultConfig: AppConfig;
   configRecovered: boolean;
   configRecoveryNotes: string[];
 }

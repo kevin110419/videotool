@@ -28,6 +28,8 @@ pub struct AppPaths {
     pub runtimes_dir: PathBuf,
     pub models_dir: PathBuf,
     pub cache_dir: PathBuf,
+    /// 받는 중인 파일. 이어받을 수 있도록 작업이나 앱이 끝나도 비우지 않는다.
+    pub downloads_dir: PathBuf,
     pub autosave_dir: PathBuf,
     pub db_file: PathBuf,
     pub config_file: PathBuf,
@@ -52,6 +54,7 @@ impl AppPaths {
         let runtimes_dir = root.join("runtimes");
         let models_dir = root.join("models");
         let cache_dir = root.join("cache");
+        let downloads_dir = root.join("downloads");
         let autosave_dir = root.join("autosave");
         let db_file = db_dir.join("videotool.sqlite");
         let config_file = config_dir.join("config.toml");
@@ -63,6 +66,7 @@ impl AppPaths {
             runtimes_dir,
             models_dir,
             cache_dir,
+            downloads_dir,
             autosave_dir,
             db_file,
             config_file,
@@ -77,6 +81,7 @@ impl AppPaths {
             &self.runtimes_dir,
             &self.models_dir,
             &self.cache_dir,
+            &self.downloads_dir,
             &self.autosave_dir,
         ] {
             fs::create_dir_all(dir).map_err(|source| PathError::CreateDir {

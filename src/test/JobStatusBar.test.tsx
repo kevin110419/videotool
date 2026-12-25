@@ -111,6 +111,46 @@ describe("JobStatusBar", () => {
     expect(screen.getByRole("button", { name: "작업 취소" })).toBeDisabled();
   });
 
+  it("pauses and resumes only while a file is being downloaded", async () => {
+    const user = userEvent.setup();
+    invokeMock.mockResolvedValue({ ok: true, data: null });
+    render(<JobStatusBar />);
+    await waitFor(() => {
+      expect(progressListener).not.toBeNull();
+    });
+    const emit = (downloadPaused?: boolean) =>
+      act(() => {
+        progressListener?.({
+          payload: {
+            jobId: "job-3",
+            name: "다운로드",
+            kind: "general",
+            status: "running",
+            progress: 30,
+            stage: "모델 다운로드 중...",
+            downloadPaused,
+          },
+        });
+      });
+
+    emit(undefined);
+    expect(
+      screen.queryByRole("button", { name: "일시정지" }),
+    ).not.toBeInTheDocument();
+
+    emit(false);
+    await user.click(screen.getByRole("button", { name: "일시정지" }));
+    expect(invokeMock).toHaveBeenLastCalledWith("set_download_paused", {
+      paused: true,
+    });
+
+    emit(true);
+    await user.click(screen.getByRole("button", { name: "이어받기" }));
+    expect(invokeMock).toHaveBeenLastCalledWith("set_download_paused", {
+      paused: false,
+    });
+  });
+
   it("displays an alert when cancellation IPC fails", async () => {
     const user = userEvent.setup();
     invokeMock.mockImplementation((command: string) => {

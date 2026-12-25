@@ -12,8 +12,8 @@
 
 | 대상 | 현재 버전 / 구성 | 확인된 최신 버전 / 상태 | 관련 파일 | 비고 |
 |---|---|---|---|---|
-| `llama.cpp` | `b13563` (Win `cuda-12.4`, Linux `cuda-12.8`, Vulkan, ROCm, CPU) | `b13565` (`cuda-13.5-x64` 및 `cudart` 동반 아카이브 포함) | `src-tauri/src/runtime/manifest.rs` | 최신 릴리즈 갱신 시 모든 OS/백엔드 URL, 크기, SHA-256 일괄 갱신 필요 |
-| `whisper.cpp` | `b5907` (Win `cuda-12.4.0`, Win `cpu`, Linux `cpu`) | 공식 바이너리 첨부 최신 태그 `b5907` (`v1.9.6`은 바이너리 미첨부) | `src-tauri/src/runtime/manifest.rs` | 후속 공식 바이너리 릴리즈(CUDA 12.8+/13.5, Linux CUDA/Vulkan 포함 여부) 출시 시 갱신 |
+| `llama.cpp` | `b13563` (Win·Linux `cuda-13.5`, Vulkan, CPU 및 Win ROCm) | `b13565` (`cuda-13.5-x64` 및 `cudart` 동반 아카이브 포함) | `src-tauri/src/runtime/manifest.rs` | 최신 릴리즈 갱신 시 모든 OS/백엔드 URL, 크기, SHA-256 일괄 갱신 필요 |
+| `whisper.cpp` | `b5907` (Win `cpu`, Linux `cpu`), `whisper-subs`의 `v1.9.5` (Linux Vulkan), 직접 빌드한 `b5907` (Win Vulkan, 설치 파일에 포함) | 공식 바이너리 첨부 최신 태그 `b5907` (`v1.9.6`은 바이너리 미첨부) | `src-tauri/src/runtime/manifest.rs` | 후속 공식 바이너리 릴리즈(CUDA 12.8+/13.5, Linux CUDA/Vulkan 포함 여부) 출시 시 갱신 |
 | `ONNX Runtime` | `1.31.1` (Win/Linux CPU) | `1.32.0` | `src-tauri/src/runtime/manifest.rs` | `ort` 크레이트 `api-31` 호환성 확인 후 동반 갱신 필요 |
 | `FFmpeg / FFprobe` | `BtbN/FFmpeg-Builds` `latest` 롤링 URL | 롤링 최신 빌드 (`checksums.sha256` 동적 검증) | `src-tauri/src/media/downloader.rs` | 릴리즈 재현성 확보가 필요하면 특정 날짜 태그 고정 매니페스트로 전환 검토 |
 | `Silero VAD` | `v6.3` | `v6.3` (최신) | `src-tauri/src/runtime/manifest.rs` | 현재 최신 상태 |
@@ -50,9 +50,19 @@
 
 ### 2.1 기능의 작동 방식이 바뀌는 경우
 
-1. **CUDA 12.4 바이너리의 RTX 50 시리즈(Blackwell `sm_120`) 최초 실행 지연 및 CUDA 12.8/13.5 전환 정책**
-   - **현상**: 현재 Windows 매니페스트의 `whisper.cpp`(`cuda-12.4.0-x64`)와 `llama.cpp`(`cuda-12.4-x64`)는 `ARCHS=500..900`으로 빌드되어 있어 NVIDIA RTX 5060(`compute capability 12.0`)에서 최초 1회 추론 시 약 50초의 PTX JIT 컴파일 지연이 발생한다(드라이버 캐시 생성 이후 재실행은 1.66초).
-   - **작동 방식 변경 지점**: `cuda-13.5-x64` 또는 `cuda-12.8+` 빌드로 단일 전환하면 RTX 50 시리즈의 최초 지연이 제거되지만, CUDA 12.4만 지원하는 구형 드라이버 환경에서는 초기화 실패 후 CPU 폴백으로 동작한다. 단일 CUDA 버전 상향(최소 드라이버 요구 상향) vs 드라이버 CUDA 버전 감지 기반 다중 매니페스트 선택 중 방향 결정이 필요하다.
+1. **NVIDIA 환경의 STT 백엔드(`whisper.cpp` CUDA 13.5 공식 파일 부재)**
+   - **현상**: `whisper.cpp`의 공식 x64 CUDA 파일은 11.8과 12.4뿐이며, 12.4 파일에는 RTX 50 시리즈(`sm_120`)용 코드가 없어 최초 추론이 약 50~60초 지연된다. 따라서 CUDA 환경의 STT는 Windows에서 앱에 포함된 Vulkan 파일로, Linux에서 CPU로 실행한다. 번역은 `llama.cpp` 공식 `cuda-13.5` 파일을 사용하며 Windows의 RTX 5060에서 확인했다. Linux의 CUDA 파일, GTX 10 시리즈 이하의 Vulkan, RTX 5060 외 NVIDIA GPU의 Vulkan STT는 확인하지 않았다.
+   - **작동 방식 변경 지점**: 공식 `whisper.cpp` 릴리즈에 CUDA 13.5 또는 Linux CUDA 파일이 추가되면 매니페스트에 등록해 STT를 CUDA로 전환할 수 있다. 전환하면 다운로드 용량이 늘어난다(12.4 파일 기준 약 735MB).
+
+   `large-v3-turbo` `q8_0`, 120초 음성, `beam_size=5` 기준 전체 실행 시간(Windows, RTX 5060 Laptop / Radeon 780M). GPU 실행의 인식 결과는 모두 같다.
+
+   | 실행 파일 | 최초 실행 | 재실행 |
+   |---|---|---|
+   | 공식 CUDA 12.4 | 64.6초 | 4.9초 |
+   | 자체 빌드 CUDA 13.5 | 7.8초 | 4.7초 |
+   | 자체 빌드 Vulkan (RTX 5060) | 10.8초 | 5.3초 |
+   | 자체 빌드 Vulkan (Radeon 780M) | 14.7초 | 14.4초 |
+   | CPU | 110초 이상(시간 제한으로 중단) | - |
 
 2. **Windows ROCm 드라이버 프로빙(`amdhip64_7.dll` 미포함) 및 내장 iGPU/중복 DXGI 어댑터 보고**
    - **현상**: `src-tauri/src/runtime/hardware.rs`의 Windows 드라이버 프로빙은 `amdhip64.dll`과 `amdhip64_6.dll`만 검사하며, 최신 AMD 드라이버에 포함된 `amdhip64_7.dll`은 검사하지 않는다. 또한 AMD Radeon 780M iGPU 환경에서 `amdhip64_6.dll` 존재만으로 `rocm_available=true`가 설정되며, DXGI 열거 결과에 동일 iGPU 어댑터가 중복 표시되는 현상이 확인되었다.
@@ -62,9 +72,9 @@
    - **현상**: 자동 빌드(`.github/workflows/linux-build.yml`, `ubuntu-24.04`)는 `linuxdeploy`의 `strip` 및 FUSE 마운트 호환 이슈를 피하기 위해 `NO_STRIP=true APPIMAGE_EXTRACT_AND_RUN=1`을 사용한다. 이 설정으로 빌드한 `v1.0.1` 기준 `AppImage` 크기는 85.79 MiB이다(`.deb`는 6.65 MiB).
    - **작동 방식 변경 지점**: `NO_STRIP=true`를 제거하면 패키지 크기를 줄일 수 있으나, `ubuntu-24.04`에서 `strip`이 정상 동작하는지 자동 빌드로 확인해야 한다.
 
-4. **`whisper.cpp` 미등록 GPU 백엔드(Windows Vulkan/ROCm, Linux CUDA/Vulkan/ROCm)의 CPU 폴백 동작**
-   - **현상**: `ggml-org/whisper.cpp` 공식 릴리즈(`b5907`)에 Linux GPU 및 Windows Vulkan/ROCm 프리빌트가 없어 현재 매니페스트는 Windows `cuda`/`cpu`, Linux `cpu`만 제공한다. AMD/Intel GPU(Windows Vulkan) 또는 Linux NVIDIA GPU 환경에서는 STT 실행 시 `AssetNotFound`를 거쳐 CPU 백엔드로 자동 폴백된다.
-   - **작동 방식 변경 지점**: 자체 빌드 바이너리를 호스팅하여 매니페스트에 추가할지, 공식 업스트림 바이너리 제공 범위 내에서 CPU 폴백을 유지할지 배포 신뢰 경계 결정이 필요하다.
+4. **`whisper.cpp` Vulkan 실행 파일의 확인 범위**
+   - **현상**: `ggml-org/whisper.cpp` 공식 릴리즈(`b5907`)에 Linux GPU 및 Windows Vulkan/ROCm 파일이 없다. Windows는 `b5907` 소스를 Vulkan SDK 1.4.370.0으로 수정 없이 빌드해 설치 파일에 포함했으며, NVIDIA와 AMD GPU에서 동작을 확인했다. VC++ 재배포 패키지가 없는 PC와 AVX2가 없는 PC에서는 확인하지 않았다. 장치를 지정하지 않으면 0번 장치를 사용하며, 시험한 PC에서는 내장 GPU인 Radeon 780M이 0번, RTX 5060이 1번이다. `-dev 1`로 실행하는 동안 RTX 5060의 사용률이 최대 81%, 메모리 사용량이 1,191 MiB였고, `-dev 0`과 장치 미지정에서는 모두 0이었다. Linux는 `whisper-subs`의 Vulkan 파일을 매니페스트에 등록했으며, WSL에서 실행과 음성 인식은 확인했으나 GPU 장치가 없어 GPU 가속은 확인하지 않았다. 이 파일은 glibc 2.38 이상과 AVX2가 필요하고, 조건을 충족하지 못하면 CPU로 폴백한다.
+   - **작동 방식 변경 지점**: `whisper.cpp`를 새 버전으로 바꿀 때 Windows Vulkan 파일은 다시 빌드해 교체해야 한다. ROCm 전용 환경과 Linux NVIDIA 환경(CUDA)의 STT는 CPU로 실행한다.
 
 5. **Linux(WebKitGTK) 영상 미리보기 재생 불가**
    - **현상**: WebKitGTK의 `<video>`가 커스텀 프로토콜(`media://`) 주소의 영상을 재생하지 못하고 `NotSupportedError`를 반환한다(WSL Ubuntu 26.04에서 확인). 같은 파일을 blob 주소로 바꾸면 재생되므로 코덱이 아닌 스트리밍 방식의 문제이다. 프로젝트 열기·저장, 자동 저장 복구, 실행 취소는 동작한다.

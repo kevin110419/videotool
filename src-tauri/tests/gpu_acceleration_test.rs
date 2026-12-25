@@ -10,10 +10,8 @@ use videotool_lib::media::resolve_ffmpeg_tools;
 use videotool_lib::paths::AppPaths;
 use videotool_lib::runtime::downloader::ensure_asset_installed;
 use videotool_lib::runtime::hardware::{detect_hardware, BackendKind, GpuVendor};
-use videotool_lib::runtime::manifest::{ManifestSource, RuntimeComponent};
+use videotool_lib::runtime::manifest::{AssetRef, ManifestSource, RuntimeComponent};
 use videotool_lib::runtime::RuntimeManager;
-use videotool_lib::stt::audio::extract_audio_16k_mono_wav;
-use videotool_lib::stt::whisper::build_whisper_args;
 use videotool_lib::stt::{run_stt_pipeline, SttRunResult};
 
 struct NoopSink;
@@ -109,6 +107,10 @@ fn host_hardware_detection_reports_gpu_and_recommended_backend() {
         );
     }
     assert!(report.available_backends.contains(&BackendKind::Cpu));
+    for device in &report.devices {
+        println!("  Device: {device:?}");
+        assert!(report.available_backends.contains(&device.backend));
+    }
 
     let has_nvidia = report
         .gpus
@@ -124,11 +126,10 @@ fn host_hardware_detection_reports_gpu_and_recommended_backend() {
     }
 }
 
-/// 실제 호스트 NVIDIA GPU에서 `whisper.cpp` CUDA 런타임 온디맨드 다운로드 + SHA-256 검증 +
-/// `ggml-large-v3-turbo-q8_0.bin` CUDA GPU 실추론 및 CPU 대비 속도·로그 검증.
+/// CUDA가 활성 백엔드인 실제 NVIDIA GPU에서, 앱에 포함된 `whisper.cpp` Vulkan 실행 파일로 STT를 실행한다.
 #[tokio::test]
-#[ignore = "Downloads official CUDA whisper.cpp runtime (~735 MB) and runs live GPU inference on host GPU"]
-async fn live_gpu_whisper_cuda_download_and_real_inference() {
+#[ignore = "Runs live GPU inference on a Windows host with an NVIDIA GPU"]
+async fn live_gpu_whisper_runs_on_bundled_vulkan_when_cuda_is_active() {
     let hw = detect_hardware();
     assert_eq!(
         hw.recommended_backend,
@@ -139,46 +140,12 @@ async fn live_gpu_whisper_cuda_download_and_real_inference() {
     let paths = AppPaths::resolve_default().expect("resolve app paths");
     paths.ensure_dirs().expect("ensure dirs");
     let db = Arc::new(Database::initialize(&paths.db_file).expect("init db"));
-    let runtime = Arc::new(RuntimeManager::initialize());
+    let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/whisper-vulkan-windows-x64");
+    let runtime = Arc::new(RuntimeManager::initialize().with_bundled_whisper(&bundled));
     assert_eq!(runtime.active_backend(), BackendKind::Cuda);
     let runner = JobRunner::new(paths.cache_dir.clone());
 
-    // 1) whisper.cpp CUDA 런타임 온디맨드 다운로드·SHA-256 검증·설치
-    let paths_c = paths.clone();
-    let db_c = db.clone();
-    let asset_slot: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
-    let asset_slot_c = asset_slot.clone();
-
-    let dl_job = runner
-        .start_job("CUDA whisper.cpp 준비", JobKind::General, Arc::new(NoopSink), move |ctx| {
-            Box::pin(async move {
-                let out = ensure_asset_installed(
-                    &paths_c,
-                    &db_c,
-                    &ManifestSource::BuiltIn,
-                    RuntimeComponent::Whisper,
-                    Some(BackendKind::Cuda),
-                    &ctx,
-                )
-                .await
-                .map_err(|e| JobError::Execution(e.to_string()))?;
-                println!(
-                    "[Whisper CUDA Asset] id={}, already_installed={}, entry={:?}",
-                    out.asset.asset_id, out.already_installed, out.asset.entrypoint_path
-                );
-                let entry = PathBuf::from(out.asset.entrypoint_path.expect("entrypoint"));
-                *asset_slot_c.lock().expect("slot") = Some(entry);
-                Ok(())
-            })
-        })
-        .expect("start cuda download");
-
-    let dl_snap = dl_job.join_handle.await.expect("join dl");
-    assert_eq!(dl_snap.status, JobStatus::Completed, "CUDA whisper 다운로드 실패: {dl_snap:?}");
-    let cuda_whisper_bin = asset_slot.lock().expect("slot").clone().expect("cuda bin");
-    assert!(cuda_whisper_bin.is_file());
-
-    // 2) 합성 음성 MP4 생성
+    // 1) 합성 음성 MP4 생성
     let temp = TempDir::new().expect("temp dir");
     let ffmpeg = resolve_ffmpeg_tools(&paths.runtimes_dir, None).expect("ffmpeg");
     let sample_mp4 = temp.path().join("cuda_test_speech.mp4");
@@ -192,67 +159,7 @@ async fn live_gpu_whisper_cuda_download_and_real_inference() {
         "TTS 음성 MP4 생성 실패"
     );
 
-    // 3) whisper-cli.exe 직접 실행으로 CUDA 백엔드 초기화 stderr 로그 원문 확인
-    let wav_path = temp.path().join("direct_16k.wav");
-    let direct_out_prefix = temp.path().join("direct_out");
-    let model_path = paths
-        .models_dir
-        .join("whisper")
-        .join("whisper-large-v3-turbo-q8_0")
-        .join("ggml-large-v3-turbo-q8_0.bin");
-    assert!(model_path.is_file(), "기본 Whisper 모델이 필요합니다: {}", model_path.display());
-
-    let extract_job = runner
-        .start_job("WAV 추출", JobKind::General, Arc::new(NoopSink), {
-            let ff = ffmpeg.ffmpeg.clone();
-            let mp4 = sample_mp4.clone();
-            let wav = wav_path.clone();
-            move |ctx| {
-                Box::pin(async move {
-                    extract_audio_16k_mono_wav(&ctx, &ff, &mp4, &wav)
-                        .await
-                        .map_err(|e| JobError::Execution(e.to_string()))?;
-                    Ok(())
-                })
-            }
-        })
-        .expect("extract wav");
-    assert_eq!(extract_job.join_handle.await.expect("join").status, JobStatus::Completed);
-
-    let args = build_whisper_args(
-        &model_path,
-        &wav_path,
-        &direct_out_prefix,
-        &videotool_lib::config::WhisperConfig::default(),
-        false,
-    );
-    let direct_start = Instant::now();
-    let direct_out = Command::new(&cuda_whisper_bin)
-        .current_dir(cuda_whisper_bin.parent().unwrap())
-        .args(&args)
-        .output()
-        .expect("run cuda whisper-cli");
-    let direct_elapsed = direct_start.elapsed();
-    let stderr_text = String::from_utf8_lossy(&direct_out.stderr);
-    println!(
-        "[Direct Whisper CUDA] exit={:?}, elapsed={:?}\n--- STDERR (head/tail) ---",
-        direct_out.status.code(),
-        direct_elapsed
-    );
-    for line in stderr_text.lines().filter(|l| {
-        let low = l.to_ascii_lowercase();
-        low.contains("cuda")
-            || low.contains("gpu")
-            || low.contains("backend")
-            || low.contains("device")
-            || low.contains("error")
-            || low.contains("fail")
-            || low.contains("total time")
-    }) {
-        println!("  {line}");
-    }
-
-    // 4) 전체 앱 파이프라인(`run_stt_pipeline`) CUDA 실행 및 결과 확인
+    // 2) 전체 앱 파이프라인(`run_stt_pipeline`) 실행 및 결과 확인
     let stt_slot: Arc<Mutex<Option<SttRunResult>>> = Arc::new(Mutex::new(None));
     let fallback_log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let paths_c2 = paths.clone();
@@ -264,7 +171,7 @@ async fn live_gpu_whisper_cuda_download_and_real_inference() {
 
     let pipeline_start = Instant::now();
     let stt_job = runner
-        .start_job("CUDA STT 파이프라인", JobKind::AiInference, Arc::new(NoopSink), move |ctx| {
+        .start_job("STT 파이프라인", JobKind::AiInference, Arc::new(NoopSink), move |ctx| {
             Box::pin(async move {
                 let (res, _) = run_stt_pipeline(
                     &paths_c2,
@@ -303,11 +210,10 @@ async fn live_gpu_whisper_cuda_download_and_real_inference() {
         pipeline_elapsed, res.used_backend, res.fell_back_to_cpu, res.detected_language, res.segments, fallbacks
     );
 
-    assert!(direct_out.status.success(), "whisper-cli CUDA 직접 실행 실패:\n{stderr_text}");
     assert_eq!(
         res.used_backend,
-        BackendKind::Cuda,
-        "CUDA GPU 가속 대신 폴백이 발생했습니다: {fallbacks:?}"
+        BackendKind::Vulkan,
+        "GPU 가속 대신 폴백이 발생했습니다: {fallbacks:?}"
     );
     assert!(!res.fell_back_to_cpu);
     assert_eq!(res.detected_language, "en");
@@ -341,8 +247,7 @@ async fn live_gpu_llama_cuda_and_vulkan_device_probe() {
                             &paths_c,
                             &db_c,
                             &ManifestSource::BuiltIn,
-                            RuntimeComponent::Llama,
-                            Some(backend),
+                            AssetRef::Runtime(RuntimeComponent::Llama, backend),
                             &ctx,
                         )
                         .await

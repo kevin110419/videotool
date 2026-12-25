@@ -194,6 +194,7 @@ async fn exit_gate_cancel_stt_terminates_whisper_process_and_cleans_temp_wav() {
                     &out_prefix,
                     &WhisperConfig::default(),
                     true,
+                    None,
                     50,
                     95,
                 )

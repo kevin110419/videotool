@@ -1,12 +1,12 @@
 use super::{binary_names, FfmpegTools};
 use crate::jobs::{JobContext, JobError};
-use futures_util::StreamExt;
+use crate::paths::AppPaths;
+use crate::runtime::downloader::{download_verified, http_client};
+use crate::runtime::RuntimeError;
 use reqwest::Client;
-use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
-use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 const BTBN_LATEST_BASE_URL: &str =
@@ -99,16 +99,12 @@ pub fn parse_sha256_manifest(manifest_text: &str, asset_name: &str) -> Result<St
 /// Phase 1 JobRunner 컨텍스트에서 FFmpeg/FFprobe를 스트리밍 다운로드·SHA-256 검증·추출·원자적 배치한다.
 pub async fn download_and_install_ffmpeg_with_job(
     ctx: &JobContext,
-    runtimes_dir: &Path,
+    paths: &AppPaths,
     source: &FfmpegDownloadSource,
 ) -> Result<FfmpegTools, JobError> {
     ctx.check_cancelled()?;
 
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(20))
-        .user_agent(concat!("videotool/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|err| JobError::Execution(format!("HTTP 클라이언트 초기화 실패: {err}")))?;
+    let client = http_client().map_err(map_runtime_error)?;
 
     // 1. SHA-256 체크섬 매니페스트 조회
     ctx.report_progress(2, "FFmpeg 체크섬 매니페스트를 확인하는 중...");
@@ -117,35 +113,22 @@ pub async fn download_and_install_ffmpeg_with_job(
     let expected_sha256 =
         parse_sha256_manifest(&checksums_body, &source.asset_name).map_err(JobError::Execution)?;
 
-    // 2. 아카이브 스트리밍 다운로드 + 동시 SHA-256 해시 계산
-    ctx.check_cancelled()?;
-    ctx.report_progress(5, "FFmpeg / FFprobe 아카이브 다운로드를 시작하는 중...");
+    // 2. 아카이브 다운로드 및 SHA-256 검증 (불일치 시 폐기)
+    let archive_path = download_verified(
+        &client,
+        paths,
+        &source.archive_url,
+        &expected_sha256,
+        0,
+        (5, 82),
+        ctx,
+    )
+    .await
+    .map_err(map_runtime_error)?;
 
-    fs::create_dir_all(ctx.temp_dir()).map_err(|source_err| JobError::TempIo {
-        path: ctx.temp_dir().to_path_buf(),
-        source: source_err,
-    })?;
-    let archive_path = ctx.temp_dir().join(&source.asset_name);
-    ctx.register_temp_path(archive_path.clone());
-
-    let actual_sha256 =
-        stream_download_and_hash(&client, &source.archive_url, &archive_path, ctx).await?;
-
-    // 3. SHA-256 무결성 검증 (불일치 시 폐기)
-    ctx.check_cancelled()?;
-    ctx.report_progress(82, "SHA-256 체크섬 무결성을 검증하는 중...");
-    if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
-        let _ = fs::remove_file(&archive_path);
-        return Err(JobError::Execution(format!(
-            "FFmpeg 아카이브 SHA-256 체크섬이 일치하지 않아 파일을 폐기했습니다 (기대: {}, 실제: {}).",
-            &expected_sha256[..12],
-            &actual_sha256[..12]
-        )));
-    }
-
-    // 4. ffmpeg / ffprobe 바이너리만 선택 추출 후 임시 스테이징 배치
+    // 3. ffmpeg / ffprobe 바이너리만 선택 추출 후 임시 스테이징 배치
     ctx.report_progress(86, "FFmpeg / FFprobe 바이너리 압축을 해제하는 중...");
-    let target_dir = runtimes_dir.join("ffmpeg");
+    let target_dir = paths.runtimes_dir.join("ffmpeg");
     fs::create_dir_all(&target_dir).map_err(|source_err| JobError::TempIo {
         path: target_dir.clone(),
         source: source_err,
@@ -174,7 +157,7 @@ pub async fn download_and_install_ffmpeg_with_job(
     .await
     .map_err(|err| JobError::Execution(format!("압축 해제 태스크 오류: {err}")))??;
 
-    // 5. 원자적 최종 배치 (runtimes/ffmpeg/)
+    // 4. 원자적 최종 배치 (runtimes/ffmpeg/)
     ctx.check_cancelled()?;
     ctx.report_progress(96, "FFmpeg / FFprobe를 로컬 런타임 경로에 배치하는 중...");
 
@@ -184,6 +167,7 @@ pub async fn download_and_install_ffmpeg_with_job(
 
     replace_file_atomically(&extracted.ffmpeg, &final_ffmpeg)?;
     replace_file_atomically(&extracted.ffprobe, &final_ffprobe)?;
+    let _ = fs::remove_file(&archive_path);
 
     Ok(FfmpegTools {
         ffmpeg: final_ffmpeg,
@@ -219,92 +203,11 @@ async fn fetch_text_cancellable(
     }
 }
 
-async fn stream_download_and_hash(
-    client: &Client,
-    url: &str,
-    dest_path: &Path,
-    ctx: &JobContext,
-) -> Result<String, JobError> {
-    let response = tokio::select! {
-        _ = ctx.cancel_token().cancelled() => return Err(JobError::Cancelled),
-        res = client.get(url).send() => {
-            res.map_err(|err| JobError::Execution(format!("FFmpeg 다운로드 요청 실패: {err}")))?
-        }
-    };
-
-    if !response.status().is_success() {
-        return Err(JobError::Execution(format!(
-            "FFmpeg 아카이브 다운로드 실패 (HTTP {})",
-            response.status()
-        )));
+fn map_runtime_error(err: RuntimeError) -> JobError {
+    match err {
+        RuntimeError::Cancelled => JobError::Cancelled,
+        other => JobError::Execution(format!("FFmpeg 다운로드 실패: {other}")),
     }
-
-    let total_bytes = response.content_length();
-    let mut file = File::create(dest_path).map_err(|source| JobError::TempIo {
-        path: dest_path.to_path_buf(),
-        source,
-    })?;
-
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
-    let mut last_percent: u8 = 5;
-    let mut last_reported_bytes: u64 = 0;
-    let mut stream = response.bytes_stream();
-
-    loop {
-        let next_chunk = tokio::select! {
-            _ = ctx.cancel_token().cancelled() => return Err(JobError::Cancelled),
-            chunk = stream.next() => chunk,
-        };
-
-        let Some(chunk_res) = next_chunk else {
-            break;
-        };
-        let chunk = chunk_res
-            .map_err(|err| JobError::Execution(format!("다운로드 스트림 오류: {err}")))?;
-
-        hasher.update(&chunk);
-        file.write_all(&chunk).map_err(|source| JobError::TempIo {
-            path: dest_path.to_path_buf(),
-            source,
-        })?;
-
-        downloaded += chunk.len() as u64;
-
-        if let Some(total) = total_bytes.filter(|&t| t > 0) {
-            let ratio = (downloaded as f64 / total as f64).clamp(0.0, 1.0);
-            let pct = (5.0 + ratio * 75.0).round() as u8;
-            if pct > last_percent || downloaded.saturating_sub(last_reported_bytes) >= 2 * 1024 * 1024 {
-                last_percent = pct.min(80);
-                last_reported_bytes = downloaded;
-                ctx.report_progress(
-                    last_percent,
-                    format!(
-                        "FFmpeg / FFprobe 다운로드 중... ({:.1} / {:.1} MB)",
-                        downloaded as f64 / (1024.0 * 1024.0),
-                        total as f64 / (1024.0 * 1024.0)
-                    ),
-                );
-            }
-        } else if downloaded.saturating_sub(last_reported_bytes) >= 2 * 1024 * 1024 {
-            last_reported_bytes = downloaded;
-            ctx.report_progress(
-                last_percent.min(75),
-                format!(
-                    "FFmpeg / FFprobe 다운로드 중... ({:.1} MB)",
-                    downloaded as f64 / (1024.0 * 1024.0)
-                ),
-            );
-        }
-    }
-
-    file.flush().map_err(|source| JobError::TempIo {
-        path: dest_path.to_path_buf(),
-        source,
-    })?;
-
-    let digest = hasher.finalize();
-    Ok(encode_hex_lower(&digest))
 }
 
 fn extract_ffmpeg_binaries(
@@ -518,22 +421,14 @@ fn set_executable_permissions(_path: &Path) -> Result<(), JobError> {
     Ok(())
 }
 
-fn encode_hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::jobs::{JobKind, JobRunner, JobStatus, NoopEventSink};
     use crate::media::resolve_ffmpeg_tools_in_dirs;
+    use crate::runtime::downloader::sha256_hex;
     use std::sync::Arc;
+    use std::time::Duration;
     use tempfile::TempDir;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -630,11 +525,11 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.zip\n\
     #[tokio::test]
     async fn downloads_verifies_sha256_extracts_selectively_and_installs_atomically() {
         let temp = TempDir::new().expect("temp dir");
-        let runtimes_dir = temp.path().join("runtimes");
-        let cache_dir = temp.path().join("cache");
+        let paths = AppPaths::from_root(temp.path().to_path_buf());
+        let (runtimes_dir, cache_dir) = (paths.runtimes_dir.clone(), paths.cache_dir.clone());
 
         let zip_bytes = build_mock_ffmpeg_zip();
-        let expected_hash = encode_hex_lower(&Sha256::digest(&zip_bytes));
+        let expected_hash = sha256_hex(&zip_bytes);
         let checksums = format!("{expected_hash}  ffmpeg-mock.zip\n");
 
         let base_url = spawn_mock_http_server(zip_bytes, checksums).await;
@@ -646,7 +541,6 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.zip\n\
         };
 
         let runner = JobRunner::new(cache_dir.clone());
-        let rt_clone = runtimes_dir.clone();
         let src_clone = source.clone();
 
         let handle = runner
@@ -656,7 +550,7 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.zip\n\
                 Arc::new(NoopEventSink),
                 move |ctx| {
                     Box::pin(async move {
-                        download_and_install_ffmpeg_with_job(&ctx, &rt_clone, &src_clone).await?;
+                        download_and_install_ffmpeg_with_job(&ctx, &paths, &src_clone).await?;
                         Ok(())
                     })
                 },
@@ -685,8 +579,8 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.zip\n\
     #[tokio::test]
     async fn rejects_and_cleans_up_on_sha256_mismatch() {
         let temp = TempDir::new().expect("temp dir");
-        let runtimes_dir = temp.path().join("runtimes");
-        let cache_dir = temp.path().join("cache");
+        let paths = AppPaths::from_root(temp.path().to_path_buf());
+        let (runtimes_dir, cache_dir) = (paths.runtimes_dir.clone(), paths.cache_dir.clone());
 
         let zip_bytes = build_mock_ffmpeg_zip();
         let bad_checksums =
@@ -702,7 +596,6 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.zip\n\
         };
 
         let runner = JobRunner::new(cache_dir.clone());
-        let rt_clone = runtimes_dir.clone();
 
         let handle = runner
             .start_job(
@@ -711,7 +604,7 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.zip\n\
                 Arc::new(NoopEventSink),
                 move |ctx| {
                     Box::pin(async move {
-                        download_and_install_ffmpeg_with_job(&ctx, &rt_clone, &source).await?;
+                        download_and_install_ffmpeg_with_job(&ctx, &paths, &source).await?;
                         Ok(())
                     })
                 },
@@ -732,8 +625,8 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.zip\n\
     #[tokio::test]
     async fn cancels_in_flight_download_and_cleans_up_temp_files() {
         let temp = TempDir::new().expect("temp dir");
-        let runtimes_dir = temp.path().join("runtimes");
-        let cache_dir = temp.path().join("cache");
+        let paths = AppPaths::from_root(temp.path().to_path_buf());
+        let (runtimes_dir, cache_dir) = (paths.runtimes_dir.clone(), paths.cache_dir.clone());
 
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -785,7 +678,6 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.zip\n\
         };
 
         let runner = JobRunner::new(cache_dir.clone());
-        let rt_clone = runtimes_dir.clone();
 
         let handle = runner
             .start_job(
@@ -794,7 +686,7 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.zip\n\
                 Arc::new(NoopEventSink),
                 move |ctx| {
                     Box::pin(async move {
-                        download_and_install_ffmpeg_with_job(&ctx, &rt_clone, &source).await?;
+                        download_and_install_ffmpeg_with_job(&ctx, &paths, &source).await?;
                         Ok(())
                     })
                 },

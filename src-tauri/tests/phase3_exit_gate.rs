@@ -697,7 +697,7 @@ async fn install_local_ffmpeg_runtime_for_exit_gate() {
     }
     let source = FfmpegDownloadSource::default_for_current_platform().expect("platform source");
     let runner = JobRunner::new(paths.cache_dir.clone());
-    let runtimes_dir = paths.runtimes_dir.clone();
+    let paths_c = paths.clone();
     let handle = runner
         .start_job(
             "Exit Gate FFmpeg 준비",
@@ -705,7 +705,7 @@ async fn install_local_ffmpeg_runtime_for_exit_gate() {
             Arc::new(NoopEventSink),
             move |ctx| {
                 Box::pin(async move {
-                    download_and_install_ffmpeg_with_job(&ctx, &runtimes_dir, &source).await?;
+                    download_and_install_ffmpeg_with_job(&ctx, &paths_c, &source).await?;
                     Ok(())
                 })
             },
