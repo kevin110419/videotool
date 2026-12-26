@@ -194,16 +194,16 @@ describe("EditWorkspace", () => {
       expect(screen.getByText("4개")).toBeInTheDocument();
     });
 
-    // 프레임 단위 이동 및 타임코드 동기화 검증
+    // 프레임 단위 이동 및 재생 시간 동기화 검증
     await user.click(screen.getByRole("button", { name: "다음 프레임" }));
-    expect(screen.getByTestId("timecode-readout")).toHaveTextContent(
-      "00:00:00:01 / 00:02:00:00",
+    expect(screen.getByTestId("time-readout")).toHaveTextContent(
+      "00:00:00.033 / 00:02:00.000",
     );
     expect(screen.getByTestId("frame-counter")).toHaveTextContent("F 1 / 3600");
 
     await user.click(screen.getByRole("button", { name: "이전 프레임" }));
-    expect(screen.getByTestId("timecode-readout")).toHaveTextContent(
-      "00:00:00:00 / 00:02:00:00",
+    expect(screen.getByTestId("time-readout")).toHaveTextContent(
+      "00:00:00.000 / 00:02:00.000",
     );
 
     // 재생/일시정지 토글 검증
@@ -228,13 +228,13 @@ describe("EditWorkspace", () => {
     // trackLeft=12, trackWidth=600 -> clientX=312는 정확히 50% (60초)
     fireEvent.pointerDown(slider, { clientX: 312, pointerId: 1 });
     fireEvent.pointerUp(slider, { clientX: 312, pointerId: 1 });
-    expect(screen.getByTestId("timecode-readout")).toHaveTextContent(
-      "00:01:00:00 / 00:02:00:00",
+    expect(screen.getByTestId("time-readout")).toHaveTextContent(
+      "00:01:00.000 / 00:02:00.000",
     );
 
     fireEvent.keyDown(slider, { key: "ArrowRight", shiftKey: true });
-    expect(screen.getByTestId("timecode-readout")).toHaveTextContent(
-      "00:01:01:00 / 00:02:00:00",
+    expect(screen.getByTestId("time-readout")).toHaveTextContent(
+      "00:01:01.000 / 00:02:00.000",
     );
 
     playSpy.mockRestore();

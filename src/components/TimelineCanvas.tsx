@@ -14,7 +14,7 @@ import {
   computeFrameStepTime,
   computeRulerInterval,
   formatRulerLabel,
-  formatTimecode,
+  formatDurationMs,
 } from "../utils/timecode";
 import {
   MIN_VIEW_SEC,
@@ -764,9 +764,9 @@ export function TimelineCanvas({
     ctx.closePath();
     ctx.fill();
 
-    // 스크러빙 중 플로팅 타임코드 배지
+    // 스크러빙 중 플로팅 시간 배지
     if (isScrubbing) {
-      const tc = formatTimecode(currentTime, fps);
+      const timeLabel = formatDurationMs(currentTime);
       ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
       const badgeW = 88;
       const badgeH = 20;
@@ -777,7 +777,7 @@ export function TimelineCanvas({
       ctx.fillStyle = "#eff6ff";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(tc, badgeX + badgeW / 2, badgeY + badgeH / 2);
+      ctx.fillText(timeLabel, badgeX + badgeW / 2, badgeY + badgeH / 2);
     }
   }, [
     canvasWidth,
@@ -785,7 +785,6 @@ export function TimelineCanvas({
     currentTime,
     durationSec,
     fileName,
-    fps,
     isScrubbing,
     keyframeTimestampsSec,
     markInSec,
@@ -801,8 +800,8 @@ export function TimelineCanvas({
     waveform,
   ]);
 
-  const timecodeText = formatTimecode(currentTime, fps);
-  const durationText = formatTimecode(durationSec, fps);
+  const currentTimeText = formatDurationMs(currentTime);
+  const durationText = formatDurationMs(durationSec);
 
   const zoomButtonClass =
     "min-h-7 min-w-8 rounded border border-zinc-700 bg-zinc-800 px-2 text-xs text-zinc-200 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40";
@@ -820,7 +819,7 @@ export function TimelineCanvas({
         aria-valuemin={0}
         aria-valuemax={Number(durationSec.toFixed(3))}
         aria-valuenow={Number(currentTime.toFixed(3))}
-        aria-valuetext={`${timecodeText} / ${durationText}`}
+        aria-valuetext={`${currentTimeText} / ${durationText}`}
         aria-disabled={disabled || durationSec <= 0}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}

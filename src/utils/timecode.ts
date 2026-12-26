@@ -8,22 +8,6 @@ export function resolveEffectiveFps(fps: number): number {
   return Number.isFinite(fps) && fps > 0 && fps <= 1000 ? fps : DEFAULT_FPS;
 }
 
-/** `HH:MM:SS:FF` 프레임 단위 타임코드 포맷 */
-export function formatTimecode(seconds: number, fps = DEFAULT_FPS): string {
-  const safeSec = clampNonNegative(seconds);
-  const safeFps = resolveEffectiveFps(fps);
-  const roundedFps = Math.max(1, Math.round(safeFps));
-
-  const totalFrames = Math.floor(safeSec * safeFps + 1e-6);
-  const frames = totalFrames % roundedFps;
-  const totalWholeSec = Math.floor(totalFrames / roundedFps);
-  const secs = totalWholeSec % 60;
-  const mins = Math.floor(totalWholeSec / 60) % 60;
-  const hours = Math.floor(totalWholeSec / 3600);
-
-  return `${pad2(hours)}:${pad2(mins)}:${pad2(secs)}:${pad2(frames)}`;
-}
-
 /** `HH:MM:SS.mmm` 밀리초 단위 길이 포맷 */
 export function formatDurationMs(seconds: number): string {
   const safeSec = clampNonNegative(seconds);

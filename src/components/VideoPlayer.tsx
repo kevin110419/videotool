@@ -17,7 +17,6 @@ import type { MediaMetadata } from "../types/media";
 import {
   findAdjacentKeyframe,
   formatDurationMs,
-  formatTimecode,
   resolveEffectiveFps,
 } from "../utils/timecode";
 import { TimelineCanvas } from "./TimelineCanvas";
@@ -618,12 +617,8 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
           >
             구간 반복
           </button>
-          <span data-testid="timecode-readout">
-            {formatTimecode(currentTime, effectiveFps)} /{" "}
-            {formatTimecode(durationSec, effectiveFps)}
-          </span>
-          <span className="text-zinc-400" data-testid="duration-ms-readout">
-            ({formatDurationMs(currentTime)})
+          <span data-testid="time-readout">
+            {formatDurationMs(currentTime)} / {formatDurationMs(durationSec)}
           </span>
           <span className="text-zinc-400" data-testid="frame-counter">
             F {currentFrame} / {totalFrames}

@@ -5,17 +5,15 @@ import {
   formatDurationMs,
   formatFileSize,
   formatSrtTimecode,
-  formatTimecode,
   parseSrtTimecode,
   splitFileNameExtension,
 } from "../utils/timecode";
 
 describe("timecode utilities", () => {
-  it("formats frame-accurate timecodes and millisecond durations", () => {
-    expect(formatTimecode(0, 30)).toBe("00:00:00:00");
-    expect(formatTimecode(65.5, 30)).toBe("00:01:05:15");
-    expect(formatTimecode(3723.5, 60)).toBe("01:02:03:30");
+  it("formats millisecond durations", () => {
+    expect(formatDurationMs(0)).toBe("00:00:00.000");
     expect(formatDurationMs(125.5)).toBe("00:02:05.500");
+    expect(formatDurationMs(10_102)).toBe("02:48:22.000");
   });
 
   it("steps frame by frame without floating-point stalls and clamps bounds", () => {

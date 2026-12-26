@@ -11,8 +11,6 @@ import type {
 } from "../types/media";
 import {
   formatDurationMs,
-  formatTimecode,
-  resolveEffectiveFps,
   splitFileNameExtension,
 } from "../utils/timecode";
 import { ExportSettingsDialog } from "./ExportSettingsDialog";
@@ -142,7 +140,6 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
   const openExportSettings = (mode: ExportMode) =>
     void reloadConfig().then(() => setExportMode(mode));
 
-  const effectiveFps = activeMedia ? resolveEffectiveFps(activeMedia.fps) : 30;
   const exportDisabled =
     clips.length === 0 || isJobRunning || checkingCompatibility;
 
@@ -269,14 +266,10 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
           className="flex flex-wrap items-center gap-3 text-[11px] font-mono text-zinc-300"
         >
           <span className="text-emerald-300">
-            In: {formatTimecode(activeMarkIn ?? 0, effectiveFps)}
+            In: {formatDurationMs(activeMarkIn ?? 0)}
           </span>
           <span className="text-amber-300">
-            Out:{" "}
-            {formatTimecode(
-              activeMarkOut ?? activeMedia.durationSec,
-              effectiveFps,
-            )}
+            Out: {formatDurationMs(activeMarkOut ?? activeMedia.durationSec)}
           </span>
           <span className="text-zinc-400">
             구간 길이:{" "}

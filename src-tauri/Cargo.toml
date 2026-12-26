@@ -1,6 +1,6 @@
 [package]
 name = "videotool"
-version = "1.5.1"
+version = "1.5.2"
 description = "Local cross-platform video editing and AI subtitle/translation desktop application"
 authors = ["videotool"]
 edition = "2021"
