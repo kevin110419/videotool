@@ -1,7 +1,7 @@
 pub mod chunker;
 pub mod server;
 
-use crate::config::load_or_init_config;
+use crate::config::{load_or_init_config, TranslateConfig};
 use crate::db::Database;
 use crate::jobs::JobContext;
 use crate::paths::AppPaths;
@@ -11,19 +11,18 @@ use crate::runtime::fallback::{
     classify_backend_failure, format_fallback_user_message, BackendFailureKind, FallbackEvent,
 };
 use crate::runtime::hardware::BackendKind;
-use crate::runtime::manifest::{
-    resolve_manifest_source, AssetRef, RuntimeComponent, DEFAULT_LLM_MODEL_ID,
-};
+use crate::runtime::manifest::{resolve_manifest_source, AssetRef, RuntimeComponent};
 use crate::runtime::{RuntimeError, RuntimeManager};
 use crate::subtitle::SubtitleSegment;
 use chunker::{
-    build_system_prompt, build_translation_json_schema, build_user_prompt,
-    translate_all_chunks_with_split_retry, ChunkCallError, ChunkTranslationStats,
-    DEFAULT_CHUNK_SIZE, DEFAULT_CONTEXT_AFTER, DEFAULT_CONTEXT_BEFORE, DEFAULT_TARGET_LANGUAGE,
-    DEFAULT_TARGET_LANGUAGE_LABEL, DEFAULT_TEMPERATURE,
+    build_system_prompt, build_translation_json_schema, build_user_prompt, find_target_language,
+    translate_all_chunks_with_split_retry, ChunkCallError, ChunkTranslationStats, TargetLanguage,
+    DEFAULT_CHUNK_SIZE, DEFAULT_CONTEXT_AFTER, DEFAULT_CONTEXT_BEFORE, DEFAULT_TEMPERATURE,
+    TARGET_LANGUAGES,
 };
 use serde::{Deserialize, Serialize};
 use server::{LlamaServerGuard, ServerCallError};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -74,16 +73,19 @@ pub struct TranslateRunResult {
 }
 
 /// 독립 로컬 LLM 자막 번역 파이프라인:
-/// 1. 온디맨드 자산 준비 (`PRESET-05` Qwen3.5-9B-Q4_K_M + 활성 백엔드 `llama.cpp` `llama-server`)
+/// 1. 온디맨드 자산 준비 (`config.toml` `[translate]`의 모델 + 활성 백엔드 `llama.cpp` `llama-server`)
 /// 2. `127.0.0.1` 동적 포트 + 일회성 세션 토큰으로 `llama-server` 기동
 /// 3. `PRESET-06` Sliding Window 청킹 + JSON Schema 제약 디코딩 + 실패 청크 이분 분할 재시도
 /// 4. GPU 초기화 실패·VRAM OOM·크래시 감지 시 `llama-server` 종료 후 CPU 백엔드(`-ngl 0`) 자동 폴백
 /// 5. 번역 완료·실패·취소 즉시 `llama-server` 종료(VRAM 완전 회수) 및 세그먼트 ID·타임코드 100% 정합성 검증
+///
+/// `target_range`를 지정하면 그 범위만 번역하고, 나머지 자막은 문맥으로만 사용한다.
 pub async fn run_translate_pipeline<F>(
     paths: &AppPaths,
     db: &Database,
     runtime: &RuntimeManager,
     input_segments: Vec<SubtitleSegment>,
+    target_range: Option<Range<usize>>,
     source: TranslateInputSource,
     source_path: Option<String>,
     manifest_override: Option<&str>,
@@ -94,7 +96,8 @@ where
     F: FnMut(&FallbackEvent) + Send,
 {
     ctx.check_cancelled().map_err(|_| TranslateError::Cancelled)?;
-    if input_segments.is_empty() {
+    let target = target_range.unwrap_or(0..input_segments.len());
+    if target.is_empty() || target.end > input_segments.len() {
         return Err(TranslateError::EmptySubtitles);
     }
 
@@ -111,13 +114,15 @@ where
         config_load.config.runtime.manifest_url.as_deref(),
     );
 
-    // 2. 기본 로컬 LLM GGUF 모델(PRESET-05) 온디맨드 준비
-    ctx.report_progress(8, "기본 번역 LLM 모델(Qwen3.5-9B Q4_K_M)을 확인하는 중...");
+    // 2. 선택한 로컬 LLM GGUF 모델 온디맨드 준비
+    let options = config_load.config.translate;
+    let language = find_target_language(&options.target_language).unwrap_or(TARGET_LANGUAGES[0]);
+    ctx.report_progress(8, format!("번역 모델({})을 확인하는 중...", options.model));
     let model_outcome = ensure_asset_installed(
         paths,
         db,
         &manifest_source,
-        AssetRef::Model(DEFAULT_LLM_MODEL_ID),
+        AssetRef::Model(&options.model),
         ctx,
     )
     .await
@@ -195,6 +200,9 @@ where
         &llama_server_path,
         &model_path,
         &input_segments,
+        target.clone(),
+        &options,
+        language,
         !active_backend.is_gpu(),
         runtime.gpu_env(active_backend),
         28,
@@ -247,6 +255,9 @@ where
                 &llama_server_path,
                 &model_path,
                 &input_segments,
+                target.clone(),
+                &options,
+                language,
                 true,
                 None,
                 32,
@@ -278,9 +289,9 @@ where
     Ok(TranslateRunResult {
         source,
         source_path,
-        target_language: DEFAULT_TARGET_LANGUAGE.to_string(),
-        target_language_label: DEFAULT_TARGET_LANGUAGE_LABEL.to_string(),
-        original_count: input_segments.len(),
+        target_language: language.code.to_string(),
+        target_language_label: language.label.to_string(),
+        original_count: target.len(),
         segments: translated_segments,
         chunk_count: stats.initial_chunk_count,
         split_retry_count: stats.split_retry_count,
@@ -298,6 +309,9 @@ pub async fn execute_translation_on_server(
     llama_server_path: &Path,
     model_path: &Path,
     input_segments: &[SubtitleSegment],
+    target: Range<usize>,
+    options: &TranslateConfig,
+    language: TargetLanguage,
     force_cpu: bool,
     gpu_env: Option<GpuEnv>,
     progress_start: u8,
@@ -308,25 +322,26 @@ pub async fn execute_translation_on_server(
         .map_err(map_server_err)?;
 
     let server_cell = tokio::sync::Mutex::new(server);
-    let system_prompt = build_system_prompt(DEFAULT_TARGET_LANGUAGE_LABEL);
+    let system_prompt = build_system_prompt(language.prompt_name, options.style, options.max_line_chars);
     let span = u16::from(progress_end.saturating_sub(progress_start));
 
     ctx.report_progress(
         progress_start,
         format!(
             "로컬 LLM 자막 번역을 시작합니다 (총 {}개 세그먼트)...",
-            input_segments.len()
+            target.len()
         ),
     );
 
     let outcome = translate_all_chunks_with_split_retry(
         input_segments,
+        target,
         DEFAULT_CHUNK_SIZE,
         DEFAULT_CONTEXT_BEFORE,
         DEFAULT_CONTEXT_AFTER,
         |chunk| {
             let sys = system_prompt.clone();
-            let user = build_user_prompt(&chunk, DEFAULT_TARGET_LANGUAGE_LABEL);
+            let user = build_user_prompt(&chunk, language.prompt_name);
             let schema = build_translation_json_schema(chunk.items.len());
             let server_ref = &server_cell;
             async move {

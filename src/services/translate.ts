@@ -14,6 +14,8 @@ export interface StartTranslateJobRequest {
   source: TranslateInputSource;
   filePath?: string | null;
   segments: SubtitleSegment[];
+  /** 이 범위만 번역하고 나머지 자막은 문맥으로만 사용한다. end는 포함하지 않는다. */
+  targetRange?: { start: number; end: number };
   manifestOverride?: string | null;
 }
 
@@ -29,6 +31,7 @@ export async function startTranslateJob(
     source: request.source,
     filePath: request.filePath ?? null,
     segments: request.segments,
+    targetRange: request.targetRange ?? null,
     manifestOverride: request.manifestOverride ?? null,
   });
 }

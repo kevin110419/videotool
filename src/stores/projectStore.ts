@@ -18,7 +18,6 @@ import type {
   ProjectFile,
   RecoverableAutosave,
 } from "../types/project";
-import type { SubtitleSegment } from "../types/subtitle";
 import { splitFileNameExtension } from "../utils/timecode";
 import { useHistoryStore } from "./historyStore";
 import { useJobStore } from "./jobStore";
@@ -68,14 +67,8 @@ export interface ProjectStoreState {
 
 export function buildProject(): ProjectFile {
   const { clips } = useTimelineStore.getState();
-  const { segments, sourcePath, translated } = useSubtitleStore.getState();
-  const { lastInput } = useTranslateStore.getState();
-  // 편집기는 번역 후 번역문만 보관하므로, 원문은 번역에 사용한 입력에서 가져온다.
-  const originals = new Map(
-    translated && lastInput?.sourcePath === sourcePath
-      ? lastInput.segments.map((seg) => [seg.id, seg.text])
-      : [],
-  );
+  const { segments, sourcePath, translationLanguage } =
+    useSubtitleStore.getState();
 
   return {
     videotoolProject: PROJECT_FORMAT_VERSION,
@@ -92,15 +85,14 @@ export function buildProject(): ProjectFile {
       segments.length > 0
         ? {
             sourcePath: sourcePath ?? undefined,
-            segments: segments.map(({ id, startMs, endMs, text }) =>
-              translated
-                ? {
-                    startMs,
-                    endMs,
-                    original: originals.get(id),
-                    translation: text,
-                  }
-                : { startMs, endMs, original: text },
+            translationLanguage: translationLanguage ?? undefined,
+            segments: segments.map(
+              ({ startMs, endMs, text, translation }) => ({
+                startMs,
+                endMs,
+                original: text,
+                translation,
+              }),
             ),
           }
         : undefined,
@@ -132,34 +124,20 @@ function restoreSubtitles(subtitles: ProjectFile["subtitles"]): void {
   useTranslateStore.getState().reset();
 
   const saved = subtitles?.segments ?? [];
-  const sourcePath = subtitles?.sourcePath ?? null;
-  const translated = saved.some((seg) => seg.translation !== undefined);
-  const toSegments = (
-    pickText: (seg: (typeof saved)[number]) => string | undefined,
-  ): SubtitleSegment[] =>
-    saved.map((seg, i) => ({
+  useSubtitleStore.getState().setSegments(
+    saved.map(({ startMs, endMs, original = "", translation }, i) => ({
       id: `sub-${i + 1}`,
-      startMs: seg.startMs,
-      endMs: seg.endMs,
-      text: pickText(seg) ?? "",
-    }));
-
-  useSubtitleStore
-    .getState()
-    .setSegments(
-      toSegments((seg) => seg.translation ?? seg.original),
-      sourcePath,
-      translated,
-    );
+      startMs,
+      endMs,
+      text: original,
+      translation,
+    })),
+    subtitles?.sourcePath ?? null,
+    subtitles?.translationLanguage ?? null,
+  );
   if (saved.length > 0) {
     // 복원한 자막은 번역 탭에서 편집기의 자막으로 바로 번역할 수 있게 한다.
-    useTranslateStore.setState({
-      inputSource: "stt_subtitles",
-      lastInput:
-        translated && saved.every((seg) => seg.original !== undefined)
-          ? { sourcePath, segments: toSegments((seg) => seg.original) }
-          : null,
-    });
+    useTranslateStore.setState({ inputSource: "stt_subtitles" });
   }
 }
 

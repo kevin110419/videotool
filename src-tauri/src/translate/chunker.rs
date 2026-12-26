@@ -3,10 +3,79 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::ops::Range;
 
-/// PRESET-05: 기본 번역 대상 언어
-pub const DEFAULT_TARGET_LANGUAGE: &str = "ko";
-pub const DEFAULT_TARGET_LANGUAGE_LABEL: &str = "한국어 (ko)";
+/// 번역 대상 언어. `prompt_name`은 모델에 전달하는 이름이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TargetLanguage {
+    pub code: &'static str,
+    pub label: &'static str,
+    pub prompt_name: &'static str,
+}
+
+const fn language(
+    code: &'static str,
+    label: &'static str,
+    prompt_name: &'static str,
+) -> TargetLanguage {
+    TargetLanguage {
+        code,
+        label,
+        prompt_name,
+    }
+}
+
+/// PRESET-09 확정: 번역 대상 언어. 첫 항목이 기본값이다.
+pub const TARGET_LANGUAGES: [TargetLanguage; 14] = [
+    language("ko", "한국어 (ko)", "한국어 (ko)"),
+    language("en", "영어 (en)", "English"),
+    language("ja", "일본어 (ja)", "Japanese"),
+    language("zh-Hans", "중국어 간체 (zh-Hans)", "Simplified Chinese"),
+    language("zh-Hant", "중국어 번체 (zh-Hant)", "Traditional Chinese"),
+    language("es", "스페인어 (es)", "Spanish"),
+    language("fr", "프랑스어 (fr)", "French"),
+    language("de", "독일어 (de)", "German"),
+    language("ru", "러시아어 (ru)", "Russian"),
+    language("pt", "포르투갈어 (pt)", "Portuguese"),
+    language("it", "이탈리아어 (it)", "Italian"),
+    language("vi", "베트남어 (vi)", "Vietnamese"),
+    language("th", "태국어 (th)", "Thai"),
+    language("id", "인도네시아어 (id)", "Indonesian"),
+];
+
+pub fn find_target_language(code: &str) -> Option<TargetLanguage> {
+    TARGET_LANGUAGES.into_iter().find(|lang| lang.code == code)
+}
+
+/// PRESET-09 확정: 번역 스타일
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TranslateStyle {
+    #[default]
+    Conversational,
+    Formal,
+    Literal,
+}
+
+impl TranslateStyle {
+    pub const ALL: [Self; 3] = [Self::Conversational, Self::Formal, Self::Literal];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Conversational => "conversational",
+            Self::Formal => "formal",
+            Self::Literal => "literal",
+        }
+    }
+
+    fn prompt(self) -> &'static str {
+        match self {
+            Self::Conversational => "Style: natural, conversational broadcast subtitles. Use concise spoken phrasing and idiomatic expressions. Keep the speaker's tone.",
+            Self::Formal => "Style: formal and polite. Use complete sentences and a consistent formal register. Avoid slang.",
+            Self::Literal => "Style: literal. Stay as close as possible to the source wording and structure while remaining grammatical. Do not add, omit, or adapt content.",
+        }
+    }
+}
 
 /// PRESET-06: 기본 청킹·Sliding Window 및 추론 설정 (코드 고정 프리셋)
 pub const DEFAULT_CHUNK_SIZE: usize = 20;
@@ -119,9 +188,13 @@ pub fn build_translation_chunks(
     chunks
 }
 
-/// PRESET-06 확정 시스템 프롬프트 생성기.
-pub fn build_system_prompt(target_language_label: &str) -> String {
-    format!(
+/// PRESET-06 확정 시스템 프롬프트의 규칙 뒤에 줄 길이(0이면 제한 없음)와 PRESET-09 스타일 문구를 붙인다.
+pub fn build_system_prompt(
+    target_language_label: &str,
+    style: TranslateStyle,
+    max_line_chars: u32,
+) -> String {
+    let mut prompt = format!(
         "You are a professional subtitle translator.\n\
 Translate every subtitle item in `items` into natural {target_language_label} suitable for video subtitles.\n\
 Rules:\n\
@@ -129,7 +202,15 @@ Rules:\n\
 2. Return ONLY a valid JSON object matching the required schema: {{\"translations\": [{{\"id\": <integer>, \"text\": \"<translated text>\"}}]}}.\n\
 3. Preserve EVERY `id` from `items` with the exact same count and order. NEVER omit, merge, split, duplicate, or invent IDs.\n\
 4. Keep line breaks meaningful and never leave any `text` empty or containing blank lines."
-    )
+    );
+    if max_line_chars > 0 {
+        prompt.push_str(&format!(
+            "\n5. Keep each line of `text` within about {max_line_chars} characters. Break longer text into multiple lines at natural phrase boundaries. NEVER drop content to fit."
+        ));
+    }
+    prompt.push('\n');
+    prompt.push_str(style.prompt());
+    prompt
 }
 
 /// PRESET-06 확정 유저 프롬프트(JSON 페이로드) 생성기.
@@ -297,9 +378,11 @@ pub fn verify_translation_alignment(
     Ok(())
 }
 
-/// 전체 자막을 Sliding Window 청크 단위로 번역하며, 파싱·ID 매핑 실패 청크만 이분 분할 재시도하여 복구한다.
+/// `target` 범위의 자막을 Sliding Window 청크 단위로 번역하며, 파싱·ID 매핑 실패 청크만 이분 분할 재시도하여 복구한다.
+/// 범위 밖의 자막은 문맥으로만 쓰고 결과에 포함하지 않는다.
 pub async fn translate_all_chunks_with_split_retry<F, Fut, P>(
     originals: &[SubtitleSegment],
+    target: Range<usize>,
     chunk_size: usize,
     context_before: usize,
     context_after: usize,
@@ -311,7 +394,8 @@ where
     Fut: Future<Output = Result<String, ChunkCallError>>,
     P: FnMut(usize, usize),
 {
-    if originals.is_empty() {
+    let targets = &originals[target.clone()];
+    if targets.is_empty() {
         return Ok((
             Vec::new(),
             ChunkTranslationStats {
@@ -322,7 +406,7 @@ where
     }
 
     let initial_chunks =
-        build_translation_chunks(originals, chunk_size, context_before, context_after);
+        build_translation_chunks(targets, chunk_size, context_before, context_after);
     let initial_chunk_count = initial_chunks.len();
     let mut translated_texts: Vec<Option<String>> = vec![None; originals.len()];
     let mut completed_count: usize = 0;
@@ -332,7 +416,7 @@ where
     let mut pending_ranges: Vec<(usize, usize)> = initial_chunks
         .into_iter()
         .rev()
-        .map(|chunk| (chunk.start_index, chunk.end_index))
+        .map(|chunk| (target.start + chunk.start_index, target.start + chunk.end_index))
         .collect();
 
     while let Some((start, end)) = pending_ranges.pop() {
@@ -403,12 +487,14 @@ where
             translated_texts[idx] = Some(text);
         }
         completed_count += item_count;
-        on_segment_progress(completed_count, originals.len());
+        on_segment_progress(completed_count, targets.len());
     }
 
     let translated_segments: Vec<SubtitleSegment> = originals
         .iter()
         .enumerate()
+        .skip(target.start)
+        .take(targets.len())
         .map(|(idx, orig)| {
             let text = translated_texts[idx]
                 .clone()
@@ -422,7 +508,7 @@ where
         })
         .collect();
 
-    verify_translation_alignment(originals, &translated_segments)
+    verify_translation_alignment(targets, &translated_segments)
         .map_err(ChunkCallError::Validation)?;
 
     Ok((
@@ -521,6 +607,7 @@ mod tests {
         // 첫 청크(크기 6)는 JSON 파싱 오류 주입, 분할된 [1..=3]은 세그먼트 누락 주입 -> [1..=1], [2..=3]에서 복구!
         let (translated, stats) = translate_all_chunks_with_split_retry(
             &segs,
+            0..segs.len(),
             6,
             2,
             2,
@@ -565,5 +652,59 @@ mod tests {
         let recorded = calls.lock().expect("calls lock").clone();
         assert!(recorded.contains(&vec![7, 8, 9, 10]));
         assert!(!recorded.contains(&vec![7, 8]));
+    }
+
+    #[tokio::test]
+    async fn translates_only_the_selected_range_and_uses_its_neighbors_as_context() {
+        let segs = sample_segments(10);
+        let chunks = Mutex::new(Vec::new());
+
+        let (translated, _) = translate_all_chunks_with_split_retry(
+            &segs,
+            4..7,
+            2,
+            3,
+            2,
+            |chunk| {
+                let translations: Vec<Value> = chunk
+                    .items
+                    .iter()
+                    .map(|item| json!({ "id": item.id, "text": format!("번역 {}", item.id) }))
+                    .collect();
+                chunks.lock().expect("chunks lock").push(chunk);
+                async move { Ok(json!({ "translations": translations }).to_string()) }
+            },
+            |done, total| assert!(done <= total && total == 3),
+        )
+        .await
+        .expect("translate range");
+
+        verify_translation_alignment(&segs[4..7], &translated).expect("aligned with the range");
+        let texts: Vec<&str> = translated.iter().map(|seg| seg.text.as_str()).collect();
+        assert_eq!(texts, ["번역 5", "번역 6", "번역 7"]);
+
+        let ids = |items: &[IndexedSubtitleItem]| items.iter().map(|i| i.id).collect::<Vec<_>>();
+        let chunks = chunks.into_inner().expect("chunks");
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(ids(&chunks[0].context_before), [2, 3, 4]);
+        assert_eq!(ids(&chunks[0].items), [5, 6]);
+        assert_eq!(ids(&chunks[1].items), [7]);
+        assert_eq!(ids(&chunks[1].context_after), [8, 9]);
+    }
+
+    #[test]
+    fn system_prompt_carries_language_style_and_line_length() {
+        for lang in TARGET_LANGUAGES {
+            for style in TranslateStyle::ALL {
+                let prompt = build_system_prompt(lang.prompt_name, style, 0);
+                assert!(prompt.contains(&format!("into natural {} suitable", lang.prompt_name)));
+                assert!(prompt.ends_with(style.prompt()));
+                assert!(!prompt.contains("within about"));
+            }
+        }
+        assert!(
+            build_system_prompt("English", TranslateStyle::Formal, 42)
+                .contains("within about 42 characters")
+        );
     }
 }

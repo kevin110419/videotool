@@ -131,9 +131,9 @@ fn exit_gate_vad_silence_filtering_and_srt_export_roundtrip() {
     assert_eq!(subtitles[0].start_ms, 3_200);
     assert_eq!(subtitles[0].end_ms, 6_000);
 
-    // PRESET-02 (SRT, UTF-8 without BOM) 내보내기 및 재불러오기 무손실 확인
+    // SRT(UTF-8, BOM 없음) 내보내기 및 재불러오기 무손실 확인
     let srt_path = temp.path().join("stt_result.srt");
-    let exported = export_srt_file(&srt_path, &subtitles).expect("export srt");
+    let exported = export_srt_file(&srt_path, &subtitles, false).expect("export srt");
     assert_eq!(exported.encoding, "utf-8");
     assert_eq!(exported.segment_count, 1);
 

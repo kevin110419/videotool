@@ -4,6 +4,7 @@ use crate::jobs::{JobError, JobEventSink, JobKind, JobSnapshot};
 use crate::subtitle::SubtitleSegment;
 use crate::translate::{run_translate_pipeline, TranslateError, TranslateInputSource};
 use crate::AppState;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use tauri::ipc::Channel;
@@ -33,6 +34,7 @@ pub async fn start_translate_job(
     source: TranslateInputSource,
     file_path: Option<String>,
     segments: Vec<SubtitleSegment>,
+    target_range: Option<Range<usize>>,
     manifest_override: Option<String>,
 ) -> Result<IpcResponse<JobSnapshot>, ()> {
     if segments.is_empty() {
@@ -75,6 +77,7 @@ pub async fn start_translate_job(
                     &db,
                     &app_state.runtime,
                     segments,
+                    target_range,
                     source,
                     source_path,
                     manifest_override.as_deref(),

@@ -213,7 +213,7 @@ describe("Phase 4 Subtitle Timeline, Overlay, Editing, and SRT I/O", () => {
           data: {
             path: "C:\\subs\\talk_edited.srt",
             format: "srt",
-            encoding: "utf-8",
+            encoding: "utf-8-bom",
             segmentCount: 2,
           },
         };
@@ -258,7 +258,8 @@ describe("Phase 4 Subtitle Timeline, Overlay, Editing, and SRT I/O", () => {
     );
 
     // 3) PRESET-02 SRT 저장 IPC 호출 검증
-    await user.click(screen.getByRole("button", { name: "SRT 저장" }));
+    await user.click(screen.getByRole("button", { name: "자막 저장" }));
+    await user.click(screen.getByRole("button", { name: "위치 선택 후 저장" }));
 
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("export_subtitle_file", {
@@ -272,12 +273,60 @@ describe("Phase 4 Subtitle Timeline, Overlay, Editing, and SRT I/O", () => {
           },
           SAMPLE_SEGMENTS[1],
         ],
+        utf8Bom: true,
       });
     });
 
     expect(
-      screen.getByText("자막 2개 세그먼트를 SRT(UTF-8)로 저장했습니다."),
+      screen.getByText("자막 2개 세그먼트를 SRT(UTF-8 BOM)로 저장했습니다."),
     ).toBeInTheDocument();
     expect(screen.getByText("C:\\subs\\talk_edited.srt")).toBeInTheDocument();
+  });
+
+  it("compares, previews and exports the original and the translation", async () => {
+    const user = userEvent.setup();
+    saveDialogMock.mockResolvedValue("C:\\subs\\out.srt");
+    useSubtitleStore.getState().setSegments(
+      SAMPLE_SEGMENTS.map((seg, i) => ({ ...seg, translation: `Line ${i + 1}` })),
+      "C:\\videos\\talk.mp4",
+      "en",
+    );
+    useMediaStore.getState().setCurrentTime(7);
+    render(<EditWorkspace />);
+
+    const overlay = () => screen.getByTestId("subtitle-overlay").textContent;
+    expect(overlay()).toBe("Line 2");
+    await user.selectOptions(screen.getByLabelText("자막 표시"), "both");
+    expect(overlay()).toBe("Line 2\n두 번째 자막 (Hello 日本語)");
+    await user.selectOptions(screen.getByLabelText("자막 표시"), "original");
+    expect(overlay()).toBe("두 번째 자막 (Hello 日本語)");
+
+    await user.click(screen.getByRole("button", { name: "자막 저장" }));
+    await user.selectOptions(screen.getByLabelText("내용"), "both");
+    await user.selectOptions(screen.getByLabelText("인코딩"), "utf8");
+    await user.click(screen.getByRole("button", { name: "위치 선택 후 저장" }));
+
+    expect(saveDialogMock.mock.lastCall?.[0]).toMatchObject({
+      defaultPath: "talk_en_dual.srt",
+      filters: [{ extensions: ["srt"] }],
+    });
+    expect(
+      invokeMock.mock.calls.find(([cmd]) => cmd === "export_subtitle_file")?.[1],
+    ).toMatchObject({
+      segments: [
+        { text: "Line 1\n안녕하세요.\n첫 번째 자막입니다." },
+        { text: "Line 2\n두 번째 자막 (Hello 日本語)" },
+      ],
+      utf8Bom: false,
+    });
+
+    // 번역문이 빠진 자막이 있으면 저장하지 않고 위치를 알린다.
+    saveDialogMock.mockClear();
+    act(() =>
+      useSubtitleStore.getState().updateSegmentText("sub-2", "", "translation"),
+    );
+    await act(() => useSubtitleStore.getState().exportToDialog());
+    expect(saveDialogMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert")).toHaveTextContent("자막 #2 번역문");
   });
 });

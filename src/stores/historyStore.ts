@@ -14,7 +14,7 @@ interface EditSnapshot {
   clips: TimelineClip[];
   segments: SubtitleSegment[];
   sourcePath: string | null;
-  translated: boolean;
+  translationLanguage: string | null;
 }
 
 interface HistoryStoreState {
@@ -31,8 +31,9 @@ let lastRecordedAt = 0;
 
 function takeSnapshot(): EditSnapshot {
   const { clips } = useTimelineStore.getState();
-  const { segments, sourcePath, translated } = useSubtitleStore.getState();
-  return { clips, segments, sourcePath, translated };
+  const { segments, sourcePath, translationLanguage } =
+    useSubtitleStore.getState();
+  return { clips, segments, sourcePath, translationLanguage };
 }
 
 function restore(snapshot: EditSnapshot): void {
@@ -50,7 +51,7 @@ function restore(snapshot: EditSnapshot): void {
       const { segments } = snapshot;
       state.segments = segments;
       state.sourcePath = snapshot.sourcePath;
-      state.translated = snapshot.translated;
+      state.translationLanguage = snapshot.translationLanguage;
       if (!segments.some((seg) => seg.id === state.selectedSegmentId)) {
         state.selectedSegmentId = segments[0]?.id ?? null;
       }
@@ -146,7 +147,7 @@ useSubtitleStore.subscribe((state, prev) => {
       ...takeSnapshot(),
       segments: prev.segments,
       sourcePath: prev.sourcePath,
-      translated: prev.translated,
+      translationLanguage: prev.translationLanguage,
     },
     isSingleEdit ? changed[0].id : null,
   );

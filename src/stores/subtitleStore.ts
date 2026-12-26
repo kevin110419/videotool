@@ -8,7 +8,19 @@ import {
   pickSubtitleSaveFile,
   suggestSubtitleExportFileName,
 } from "../services/subtitle";
-import type { SubtitleExportResult, SubtitleSegment } from "../types/subtitle";
+import type {
+  SubtitleContent,
+  SubtitleExportOptions,
+  SubtitleExportResult,
+  SubtitleSegment,
+} from "../types/subtitle";
+import {
+  availableContent,
+  mergeSegments,
+  searchPattern,
+  splitSegment,
+  subtitleText,
+} from "../utils/subtitle";
 
 export interface SubtitleTimeUpdateResult {
   ok: boolean;
@@ -18,8 +30,14 @@ export interface SubtitleTimeUpdateResult {
 export interface SubtitleStoreState {
   segments: SubtitleSegment[];
   selectedSegmentId: string | null;
+  /** 여러 자막을 선택했을 때 선택한 자막의 반대쪽 끝 */
+  rangeEndId: string | null;
   sourcePath: string | null;
-  translated: boolean;
+  /** 번역문의 언어 코드 */
+  translationLanguage: string | null;
+  /** 미리보기와 타임라인에 표시할 내용 */
+  previewContent: SubtitleContent;
+  exportOptions: SubtitleExportOptions;
   loading: boolean;
   exporting: boolean;
   lastExportResult: SubtitleExportResult | null;
@@ -27,20 +45,63 @@ export interface SubtitleStoreState {
   setSegments: (
     segments: SubtitleSegment[],
     sourcePath?: string | null,
-    translated?: boolean,
+    translationLanguage?: string | null,
   ) => void;
+  /** 번역 결과를 원문이 그대로인 자막에만 넣고, 넣지 못한 자막의 수를 반환한다. */
+  applyTranslation: (
+    translated: SubtitleSegment[],
+    language: string,
+    input: { sourcePath: string | null; segments: SubtitleSegment[] } | null,
+  ) => number;
+  setPreviewContent: (content: SubtitleContent) => void;
+  setExportOptions: (options: Partial<SubtitleExportOptions>) => void;
   importFromDialog: () => Promise<void>;
   importFromPath: (path: string) => Promise<void>;
   exportToDialog: (activeMediaFileName?: string | null) => Promise<void>;
-  selectSegment: (id: string | null) => void;
-  updateSegmentText: (id: string, text: string) => void;
+  /** extend이면 기존 선택부터 id까지의 범위를 선택한다. */
+  selectSegment: (id: string | null, extend?: boolean) => void;
+  updateSegmentText: (id: string, text: string, field?: TextField) => void;
   updateSegmentTime: (
     id: string,
     startMs: number,
     endMs: number,
   ) => SubtitleTimeUpdateResult;
+  addSegment: (nowMs: number) => void;
+  splitSelected: (nowMs: number) => void;
+  /** 선택한 범위를 합친다. 하나만 선택했으면 다음 자막과 합친다. */
+  mergeSelected: () => void;
+  deleteSelected: () => void;
+  /** 바꾼 개수를 반환한다. onlyId를 지정하면 그 자막에서만 바꾼다. */
+  replaceText: (
+    query: string,
+    replacement: string,
+    options: { fields: TextField[]; matchCase: boolean; onlyId?: string },
+  ) => number;
   clearNotice: () => void;
   reset: () => void;
+}
+
+export type TextField = "text" | "translation";
+
+const NEW_SEGMENT_MS = 2_000;
+
+/** 선택한 자막의 첫 번째와 마지막 위치 */
+export function selectedRange({
+  segments,
+  selectedSegmentId,
+  rangeEndId,
+}: Pick<
+  SubtitleStoreState,
+  "segments" | "selectedSegmentId" | "rangeEndId"
+>): [number, number] | null {
+  const anchor = segments.findIndex((seg) => seg.id === selectedSegmentId);
+  if (anchor < 0) {
+    return null;
+  }
+  const end = segments.findIndex((seg) => seg.id === rangeEndId);
+  return end < 0
+    ? [anchor, anchor]
+    : [Math.min(anchor, end), Math.max(anchor, end)];
 }
 
 /** 현재 재생 시각(초)에 표시되어야 할 활성 자막 세그먼트 목록을 반환한다. */
@@ -66,17 +127,27 @@ export function validateSubtitleSegmentText(text: string): string | null {
   return null;
 }
 
-/** 저장하거나 번역할 수 없는 첫 자막의 오류 문구를 반환한다. */
+/** 저장하거나 번역할 수 없는 첫 자막의 오류 문구를 반환한다. [first, last]를 지정하면 그 범위만 검사한다. */
 export function validateSubtitleSegments(
   segments: readonly SubtitleSegment[],
+  content: SubtitleContent = "original",
+  [first, last]: [number, number] = [0, segments.length - 1],
 ): string | null {
-  for (const [i, seg] of segments.entries()) {
-    const problem =
-      seg.endMs <= seg.startMs
-        ? "종료 타임코드는 시작 타임코드보다 커야 합니다."
-        : validateSubtitleSegmentText(seg.text);
-    if (problem) {
-      return `자막 #${i + 1}: ${problem}`;
+  for (let i = first; i <= last; i += 1) {
+    const { startMs, endMs, text, translation = "" } = segments[i];
+    const label = `자막 #${i + 1}`;
+    if (endMs <= startMs) {
+      return `${label}: 종료 타임코드는 시작 타임코드보다 커야 합니다.`;
+    }
+    const textProblem =
+      content !== "translation" && validateSubtitleSegmentText(text);
+    if (textProblem) {
+      return `${label}: ${textProblem}`;
+    }
+    const translationProblem =
+      content !== "original" && validateSubtitleSegmentText(translation);
+    if (translationProblem) {
+      return `${label} 번역문: ${translationProblem}`;
     }
   }
   return null;
@@ -86,21 +157,69 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
   immer((set, get) => ({
     segments: [],
     selectedSegmentId: null,
+    rangeEndId: null,
     sourcePath: null,
-    translated: false,
+    translationLanguage: null,
+    previewContent: "translation",
+    // CP949로 잘못 읽는 플레이어가 있어 BOM을 기본으로 붙인다.
+    exportOptions: { utf8Bom: true, content: "translation" },
     loading: false,
     exporting: false,
     lastExportResult: null,
     error: null,
 
-    setSegments: (segments, sourcePath = null, translated = false) =>
+    setSegments: (segments, sourcePath = null, translationLanguage = null) =>
       set((state) => {
         state.segments = segments.map((seg) => ({ ...seg }));
         state.selectedSegmentId = segments[0]?.id ?? null;
+        state.rangeEndId = null;
         state.sourcePath = sourcePath;
-        state.translated = translated;
+        state.translationLanguage = translationLanguage;
         state.lastExportResult = null;
         state.error = null;
+      }),
+
+    applyTranslation: (translated, language, input) => {
+      let applied = 0;
+      set((state) => {
+        if (input && state.sourcePath !== input.sourcePath) {
+          // 번역하는 동안 다른 자막을 열었으면 번역에 사용한 자막으로 되돌린다.
+          state.segments = input.segments.map((seg) => ({ ...seg }));
+          state.selectedSegmentId = input.segments[0]?.id ?? null;
+          state.rangeEndId = null;
+          state.sourcePath = input.sourcePath;
+        }
+        const submitted = new Map(
+          input?.segments.map((seg) => [seg.id, seg.text]),
+        );
+        const results = new Map(translated.map((seg) => [seg.id, seg.text]));
+        for (const seg of state.segments) {
+          const translation = results.get(seg.id);
+          if (
+            translation !== undefined &&
+            (submitted.get(seg.id) ?? seg.text) === seg.text
+          ) {
+            seg.translation = translation;
+            applied += 1;
+          }
+        }
+        if (applied > 0) {
+          state.translationLanguage = language;
+        }
+        state.lastExportResult = null;
+        state.error = null;
+      });
+      return translated.length - applied;
+    },
+
+    setPreviewContent: (content) =>
+      set((state) => {
+        state.previewContent = content;
+      }),
+
+    setExportOptions: (options) =>
+      set((state) => {
+        Object.assign(state.exportOptions, options);
       }),
 
     importFromDialog: async () => {
@@ -149,8 +268,9 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
           state.loading = false;
           state.segments = doc.segments;
           state.selectedSegmentId = doc.segments[0]?.id ?? null;
+          state.rangeEndId = null;
           state.sourcePath = doc.sourcePath ?? path;
-          state.translated = false;
+          state.translationLanguage = null;
         });
       } catch (err) {
         set((state) => {
@@ -172,7 +292,9 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
         return;
       }
 
-      const { segments, sourcePath, translated } = get();
+      const { segments, sourcePath, translationLanguage, exportOptions } =
+        get();
+      const content = availableContent(segments, exportOptions.content);
       if (segments.length === 0) {
         set((state) => {
           state.error = "저장할 자막 세그먼트가 없습니다.";
@@ -180,7 +302,7 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
         return;
       }
 
-      const problem = validateSubtitleSegments(segments);
+      const problem = validateSubtitleSegments(segments, content);
       if (problem) {
         set((state) => {
           state.error = problem;
@@ -198,7 +320,8 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
         const defaultName = suggestSubtitleExportFileName(
           sourcePath,
           activeMediaFileName,
-          translated,
+          content,
+          translationLanguage,
         );
         targetPath = await pickSubtitleSaveFile(defaultName);
       } catch (err) {
@@ -220,7 +343,16 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
       });
 
       try {
-        const result = await exportSubtitleFile(targetPath, segments);
+        const result = await exportSubtitleFile(
+          targetPath,
+          segments.map(({ id, startMs, endMs, ...texts }) => ({
+            id,
+            startMs,
+            endMs,
+            text: subtitleText({ id, startMs, endMs, ...texts }, content),
+          })),
+          exportOptions.utf8Bom,
+        );
         set((state) => {
           state.exporting = false;
           state.lastExportResult = result;
@@ -236,18 +368,23 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
       }
     },
 
-    selectSegment: (id) =>
+    selectSegment: (id, extend = false) =>
       set((state) => {
-        state.selectedSegmentId = id;
+        if (extend && state.selectedSegmentId) {
+          state.rangeEndId = id;
+        } else {
+          state.selectedSegmentId = id;
+          state.rangeEndId = null;
+        }
       }),
 
-    updateSegmentText: (id, text) =>
+    updateSegmentText: (id, text, field = "text") =>
       set((state) => {
         const target = state.segments.find((seg) => seg.id === id);
         if (!target) {
           return;
         }
-        target.text = text;
+        target[field] = text;
         state.lastExportResult = null;
       }),
 
@@ -286,6 +423,102 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
         : { ok: false, error: "선택된 자막 세그먼트를 찾을 수 없습니다." };
     },
 
+    addSegment: (nowMs) =>
+      set((state) => {
+        const startMs = Math.max(0, Math.round(nowMs));
+        const index = state.segments.findIndex((seg) => seg.startMs > startMs);
+        const next = state.segments[index];
+        const id = crypto.randomUUID();
+        state.segments.splice(index < 0 ? state.segments.length : index, 0, {
+          id,
+          startMs,
+          endMs: Math.min(startMs + NEW_SEGMENT_MS, next?.startMs ?? Infinity),
+          text: "",
+        });
+        state.selectedSegmentId = id;
+        state.rangeEndId = null;
+        state.lastExportResult = null;
+      }),
+
+    splitSelected: (nowMs) =>
+      set((state) => {
+        const range = selectedRange(state);
+        if (!range) {
+          return;
+        }
+        const [index] = range;
+        const parts = splitSegment(
+          { ...state.segments[index] },
+          Math.round(nowMs),
+          crypto.randomUUID(),
+        );
+        if (parts.length > 1) {
+          state.segments.splice(index, 1, ...parts);
+          state.rangeEndId = null;
+          state.lastExportResult = null;
+        }
+      }),
+
+    mergeSelected: () =>
+      set((state) => {
+        const range = selectedRange(state);
+        if (!range) {
+          return;
+        }
+        const first = range[0];
+        const last = Math.max(range[1], first + 1);
+        if (last >= state.segments.length) {
+          return;
+        }
+        const merged = mergeSegments(state.segments.slice(first, last + 1));
+        state.segments.splice(first, last - first + 1, merged);
+        state.selectedSegmentId = merged.id;
+        state.rangeEndId = null;
+        state.lastExportResult = null;
+      }),
+
+    deleteSelected: () =>
+      set((state) => {
+        const range = selectedRange(state);
+        if (!range) {
+          return;
+        }
+        const [first, last] = range;
+        state.segments.splice(first, last - first + 1);
+        const next = state.segments[first] ?? state.segments[first - 1];
+        state.selectedSegmentId = next?.id ?? null;
+        state.rangeEndId = null;
+        state.lastExportResult = null;
+      }),
+
+    replaceText: (query, replacement, { fields, matchCase, onlyId }) => {
+      if (!query) {
+        return 0;
+      }
+      let count = 0;
+      const pattern = searchPattern(query, matchCase);
+      set((state) => {
+        for (const seg of state.segments) {
+          if (onlyId && seg.id !== onlyId) {
+            continue;
+          }
+          for (const field of fields) {
+            const text = seg[field];
+            if (text) {
+              seg[field] = text.replace(pattern, () => {
+                count += 1;
+                return replacement;
+              });
+            }
+          }
+        }
+        if (count > 0) {
+          state.lastExportResult = null;
+        }
+      });
+      return count;
+    },
+
     clearNotice: () =>
       set((state) => {
         state.error = null;
@@ -296,8 +529,9 @@ export const useSubtitleStore = create<SubtitleStoreState>()(
       set((state) => {
         state.segments = [];
         state.selectedSegmentId = null;
+        state.rangeEndId = null;
         state.sourcePath = null;
-        state.translated = false;
+        state.translationLanguage = null;
         state.loading = false;
         state.exporting = false;
         state.lastExportResult = null;

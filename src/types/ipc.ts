@@ -10,6 +10,8 @@ export type IpcResponse<T> =
   | { ok: true; data: T }
   | { ok: false; error: IpcError };
 
+export type TranslateStyle = "conversational" | "formal" | "literal";
+
 export interface AppConfig {
   schemaVersion: number;
   general: {
@@ -37,6 +39,13 @@ export interface AppConfig {
     entropyThreshold: number;
     logprobThreshold: number;
     usePreviousContext: boolean;
+  };
+  translate: {
+    model: string;
+    targetLanguage: string;
+    style: TranslateStyle;
+    /** 0이면 제한하지 않는다. */
+    maxLineChars: number;
   };
   runtime?: {
     manifestUrl?: string;

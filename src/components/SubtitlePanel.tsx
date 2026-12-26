@@ -3,19 +3,30 @@ import { extractFileName } from "../services/subtitle";
 import { useMediaStore } from "../stores/mediaStore";
 import {
   findActiveSubtitles,
+  selectedRange,
   useSubtitleStore,
   validateSubtitleSegmentText,
+  type TextField,
 } from "../stores/subtitleStore";
 import type { SubtitleSegment } from "../types/subtitle";
+import { hasTranslation } from "../utils/subtitle";
 import { formatSrtTimecode, parseSrtTimecode } from "../utils/timecode";
+import { SubtitleExportDialog } from "./SubtitleExportDialog";
+import { SubtitleReplaceBar } from "./SubtitleReplaceBar";
 
 interface SubtitleRowProps {
   segment: SubtitleSegment;
   index: number;
   selected: boolean;
   active: boolean;
-  onSelect: (segment: SubtitleSegment, forceSeek?: boolean) => void;
-  onUpdateText: (id: string, text: string) => void;
+  /** 원문 옆에 번역문을 표시한다. */
+  compare: boolean;
+  onSelect: (
+    segment: SubtitleSegment,
+    forceSeek?: boolean,
+    extend?: boolean,
+  ) => void;
+  onUpdateText: (id: string, text: string, field: TextField) => void;
   onUpdateTime: (
     id: string,
     startMs: number,
@@ -29,6 +40,7 @@ const SubtitleSegmentRow = memo(function SubtitleSegmentRow({
   index,
   selected,
   active,
+  compare,
   onSelect,
   onUpdateText,
   onUpdateTime,
@@ -77,9 +89,18 @@ const SubtitleSegmentRow = memo(function SubtitleSegmentRow({
     }
   };
 
-  const textWarning = validateSubtitleSegmentText(segment.text);
+  const { text, translation = "" } = segment;
+  const textWarning = validateSubtitleSegmentText(text);
+  // 아직 번역하지 않은 빈 번역문은 오류로 표시하지 않는다.
+  const translationWarning =
+    translation && validateSubtitleSegmentText(translation);
   const durationSec = Math.max(0, (segment.endMs - segment.startMs) / 1000);
-  const lineCount = Math.min(5, Math.max(2, segment.text.split("\n").length));
+  const lineCount = Math.min(
+    5,
+    Math.max(2, text.split("\n").length, translation.split("\n").length),
+  );
+  const textAreaClass =
+    "w-full resize-y rounded border border-zinc-800 bg-zinc-950/90 px-2.5 py-1.5 text-xs leading-relaxed text-zinc-100 focus:border-violet-400 focus:outline-none";
 
   return (
     <li
@@ -97,7 +118,8 @@ const SubtitleSegmentRow = memo(function SubtitleSegmentRow({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => onSelect(segment, true)}
+          onClick={(e) => onSelect(segment, !e.shiftKey, e.shiftKey)}
+          title="Shift를 누른 채 누르면 여러 자막을 선택합니다."
           aria-pressed={selected}
           className="flex min-h-7 items-center gap-2 rounded px-1.5 py-0.5 text-left text-xs font-medium text-zinc-100 hover:bg-zinc-800/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-400"
         >
@@ -155,35 +177,59 @@ const SubtitleSegmentRow = memo(function SubtitleSegmentRow({
         </div>
       </div>
 
-      <textarea
-        aria-label={`자막 #${index + 1} 텍스트`}
-        rows={lineCount}
-        value={segment.text}
-        onFocus={() => onSelect(segment)}
-        onChange={(e) => onUpdateText(segment.id, e.target.value)}
-        className="mt-2 w-full resize-y rounded border border-zinc-800 bg-zinc-950/90 px-2.5 py-1.5 text-xs leading-relaxed text-zinc-100 focus:border-violet-400 focus:outline-none"
-      />
+      <div className={`mt-2 grid gap-2 ${compare ? "grid-cols-2" : ""}`}>
+        <textarea
+          aria-label={`자막 #${index + 1} 텍스트`}
+          rows={lineCount}
+          value={text}
+          onFocus={() => onSelect(segment)}
+          onChange={(e) => onUpdateText(segment.id, e.target.value, "text")}
+          className={textAreaClass}
+        />
+        {compare && (
+          <textarea
+            aria-label={`자막 #${index + 1} 번역문`}
+            rows={lineCount}
+            value={translation}
+            placeholder="번역문 없음"
+            onFocus={() => onSelect(segment)}
+            onChange={(e) =>
+              onUpdateText(segment.id, e.target.value, "translation")
+            }
+            className={textAreaClass}
+          />
+        )}
+      </div>
 
-      {(timeError || textWarning) && (
+      {(timeError || textWarning || translationWarning) && (
         <p role="alert" className="mt-1 text-[11px] text-amber-300">
-          {timeError ?? textWarning}
+          {timeError ?? textWarning ?? `번역문: ${translationWarning}`}
         </p>
       )}
     </li>
   );
 });
 
+const TOOL_BUTTON_CLASS =
+  "min-h-7 rounded border border-zinc-700 bg-zinc-800 px-2.5 text-xs text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-400 disabled:cursor-not-allowed disabled:opacity-40 aria-pressed:border-violet-500 aria-pressed:bg-violet-950/60";
+
 interface SubtitlePanelProps {
   activeMediaFileName?: string | null;
+  /** 번역하기 전에도 번역문 입력란을 표시한다. */
+  alwaysCompare?: boolean;
 }
 
 export function SubtitlePanel({
   activeMediaFileName = null,
+  alwaysCompare = false,
 }: SubtitlePanelProps) {
+  const [exportOpen, setExportOpen] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
   const setCurrentTime = useMediaStore((s) => s.setCurrentTime);
 
   const segments = useSubtitleStore((s) => s.segments);
   const selectedSegmentId = useSubtitleStore((s) => s.selectedSegmentId);
+  const rangeEndId = useSubtitleStore((s) => s.rangeEndId);
   const sourcePath = useSubtitleStore((s) => s.sourcePath);
   const loading = useSubtitleStore((s) => s.loading);
   const exporting = useSubtitleStore((s) => s.exporting);
@@ -191,11 +237,18 @@ export function SubtitlePanel({
   const error = useSubtitleStore((s) => s.error);
 
   const importFromDialog = useSubtitleStore((s) => s.importFromDialog);
-  const exportToDialog = useSubtitleStore((s) => s.exportToDialog);
   const selectSegment = useSubtitleStore((s) => s.selectSegment);
   const updateSegmentText = useSubtitleStore((s) => s.updateSegmentText);
   const updateSegmentTime = useSubtitleStore((s) => s.updateSegmentTime);
+  const addSegment = useSubtitleStore((s) => s.addSegment);
+  const splitSelected = useSubtitleStore((s) => s.splitSelected);
+  const mergeSelected = useSubtitleStore((s) => s.mergeSelected);
+  const deleteSelected = useSubtitleStore((s) => s.deleteSelected);
   const clearNotice = useSubtitleStore((s) => s.clearNotice);
+
+  const range = selectedRange({ segments, selectedSegmentId, rangeEndId });
+  const compare = alwaysCompare || hasTranslation(segments);
+  const nowMs = () => useMediaStore.getState().currentTime * 1000;
 
   // 재생 중 매 프레임이 아니라 현재 자막이 바뀔 때만 목록을 다시 그린다.
   const activeIds = useMediaStore((s) =>
@@ -205,8 +258,11 @@ export function SubtitlePanel({
   ).split("\n");
 
   const handleSelectRow = useCallback(
-    (segment: SubtitleSegment, forceSeek = false) => {
-      selectSegment(segment.id);
+    (segment: SubtitleSegment, forceSeek = false, extend = false) => {
+      selectSegment(segment.id, extend);
+      if (extend) {
+        return;
+      }
       const nowMs = Math.round(useMediaStore.getState().currentTime * 1000);
       const insideRange = segment.startMs <= nowMs && nowMs < segment.endMs;
       if (forceSeek || !insideRange) {
@@ -231,9 +287,6 @@ export function SubtitlePanel({
               {extractFileName(sourcePath)}
             </span>
           )}
-          <span className="font-mono text-[11px] text-zinc-500">
-            SRT · UTF-8
-          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -248,13 +301,72 @@ export function SubtitlePanel({
           <button
             type="button"
             disabled={segments.length === 0 || exporting}
-            onClick={() => void exportToDialog(activeMediaFileName)}
+            onClick={() => setExportOpen(true)}
             className="min-h-8 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-400 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {exporting ? "저장 중..." : "SRT 저장"}
+            {exporting ? "저장 중..." : "자막 저장"}
           </button>
         </div>
       </div>
+
+      <div
+        role="toolbar"
+        aria-label="자막 편집 도구"
+        className="flex flex-wrap items-center gap-2"
+      >
+        <button
+          type="button"
+          onClick={() => addSegment(nowMs())}
+          title="재생 위치에 빈 자막을 추가합니다."
+          className={TOOL_BUTTON_CLASS}
+        >
+          자막 추가
+        </button>
+        <button
+          type="button"
+          disabled={!range || range[0] !== range[1]}
+          onClick={() => splitSelected(nowMs())}
+          title="재생 위치에서 나눕니다. 재생 위치가 자막 밖이면 가운데에서 나눕니다."
+          className={TOOL_BUTTON_CLASS}
+        >
+          자막 분할
+        </button>
+        <button
+          type="button"
+          disabled={
+            !range ||
+            (range[0] === range[1] && range[1] === segments.length - 1)
+          }
+          onClick={mergeSelected}
+          title="선택한 자막을 합칩니다. 하나만 선택했으면 다음 자막과 합칩니다."
+          className={TOOL_BUTTON_CLASS}
+        >
+          자막 병합
+        </button>
+        <button
+          type="button"
+          disabled={!range}
+          onClick={deleteSelected}
+          className={TOOL_BUTTON_CLASS}
+        >
+          자막 삭제
+        </button>
+        <button
+          type="button"
+          aria-pressed={replaceOpen}
+          onClick={() => setReplaceOpen(!replaceOpen)}
+          className={TOOL_BUTTON_CLASS}
+        >
+          찾기/바꾸기
+        </button>
+        {range && range[0] !== range[1] && (
+          <span role="status" className="text-xs text-violet-200">
+            #{range[0] + 1}~#{range[1] + 1} 선택 ({range[1] - range[0] + 1}개)
+          </span>
+        )}
+      </div>
+
+      {replaceOpen && <SubtitleReplaceBar onFound={handleSelectRow} />}
 
       {error && (
         <div
@@ -280,7 +392,9 @@ export function SubtitlePanel({
         >
           <div className="space-y-0.5">
             <p className="font-medium">
-              자막 {lastExportResult.segmentCount}개 세그먼트를 SRT(UTF-8)로 저장했습니다.
+              자막 {lastExportResult.segmentCount}개 세그먼트를 SRT(
+              {lastExportResult.encoding === "utf-8" ? "UTF-8" : "UTF-8 BOM"})로
+              저장했습니다.
             </p>
             <p className="break-all font-mono text-[11px] text-emerald-100/90">
               {lastExportResult.path}
@@ -306,7 +420,8 @@ export function SubtitlePanel({
           className="max-h-72 space-y-2 overflow-y-auto pr-1 contain-content"
         >
           {segments.map((segment, index) => {
-            const isSelected = segment.id === selectedSegmentId;
+            const isSelected =
+              range !== null && range[0] <= index && index <= range[1];
             const isActive = activeIds.includes(segment.id);
             return (
               <SubtitleSegmentRow
@@ -315,6 +430,7 @@ export function SubtitlePanel({
                 index={index}
                 selected={isSelected}
                 active={isActive}
+                compare={compare}
                 onSelect={handleSelectRow}
                 onUpdateText={updateSegmentText}
                 onUpdateTime={updateSegmentTime}
@@ -323,6 +439,12 @@ export function SubtitlePanel({
           })}
         </ol>
       )}
+
+      <SubtitleExportDialog
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        activeMediaFileName={activeMediaFileName}
+      />
     </div>
   );
 }

@@ -10,6 +10,8 @@ import { buildMediaStreamUrl } from "../services/media";
 import { useJobStore } from "../stores/jobStore";
 import { useMediaStore } from "../stores/mediaStore";
 import { findActiveSubtitles, useSubtitleStore } from "../stores/subtitleStore";
+import type { SubtitleContent } from "../types/subtitle";
+import { hasTranslation, subtitleText } from "../utils/subtitle";
 import { useTimelineStore } from "../stores/timelineStore";
 import type { MediaMetadata } from "../types/media";
 import {
@@ -57,9 +59,20 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
   const markMediaId = useTimelineStore((s) => s.markMediaId);
   const markInSec = useTimelineStore((s) => s.markInSec);
   const markOutSec = useTimelineStore((s) => s.markOutSec);
-  const subtitleSegments = useSubtitleStore((s) => s.segments);
+  const storedSegments = useSubtitleStore((s) => s.segments);
+  const previewContent = useSubtitleStore((s) => s.previewContent);
+  const setPreviewContent = useSubtitleStore((s) => s.setPreviewContent);
   const selectedSubtitleId = useSubtitleStore((s) => s.selectedSegmentId);
   const selectSubtitle = useSubtitleStore((s) => s.selectSegment);
+
+  const subtitleSegments = useMemo(
+    () =>
+      storedSegments.map((seg) => ({
+        ...seg,
+        text: subtitleText(seg, previewContent),
+      })),
+    [previewContent, storedSegments],
+  );
 
   const activeSubtitles = useMemo(
     () => findActiveSubtitles(subtitleSegments, currentTime),
@@ -578,7 +591,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
           </form>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 font-mono text-xs tabular-nums text-zinc-200">
+        <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums text-zinc-200">
           <select
             aria-label="재생 속도"
             value={playbackRate}
@@ -596,6 +609,22 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
               </option>
             ))}
           </select>
+          {hasTranslation(storedSegments) && (
+            <select
+              aria-label="자막 표시"
+              value={previewContent}
+              title="미리보기에 표시할 자막입니다. 번역문이 없는 자막은 원문을 표시합니다."
+              onChange={(e) => {
+                setPreviewContent(e.target.value as SubtitleContent);
+                e.target.blur();
+              }}
+              className="min-h-8 w-[4.5rem] rounded-md border border-zinc-700 bg-zinc-800 px-1.5 py-1 font-sans text-xs text-zinc-100 focus:border-blue-400 focus:outline-none"
+            >
+              <option value="original">원문</option>
+              <option value="translation">번역문</option>
+              <option value="both">동시</option>
+            </select>
+          )}
           <button
             type="button"
             aria-pressed={loopEnabled}

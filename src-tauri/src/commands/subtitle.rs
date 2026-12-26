@@ -14,6 +14,7 @@ fn map_subtitle_error<T: Serialize>(err: SubtitleError) -> IpcResponse<T> {
         SubtitleError::ParseError { .. } => "SUBTITLE_PARSE_FAILED",
         SubtitleError::EmptySubtitles => "SUBTITLE_EMPTY",
         SubtitleError::ValidationError { .. } => "SUBTITLE_VALIDATION_FAILED",
+        SubtitleError::AlreadyExists(_) => "SUBTITLE_ALREADY_EXISTS",
         SubtitleError::Io { .. } => "SUBTITLE_IO_FAILED",
     };
     IpcResponse::err(code, err.to_string(), None)
@@ -40,6 +41,7 @@ pub fn import_subtitle_file(path: String) -> IpcResponse<SubtitleDocument> {
 pub fn export_subtitle_file(
     path: String,
     segments: Vec<SubtitleSegment>,
+    utf8_bom: bool,
 ) -> IpcResponse<SubtitleExportResult> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
@@ -50,7 +52,7 @@ pub fn export_subtitle_file(
         );
     }
 
-    match export_srt_file(&PathBuf::from(trimmed), &segments) {
+    match export_srt_file(&PathBuf::from(trimmed), &segments, utf8_bom) {
         Ok(result) => IpcResponse::ok(result),
         Err(err) => map_subtitle_error(err),
     }
@@ -76,8 +78,11 @@ mod tests {
             text: "IPC 자막 테스트\n둘째 줄".to_string(),
         }];
 
-        let exported =
-            export_subtitle_file(export_path.to_string_lossy().into_owned(), segments.clone());
+        let exported = export_subtitle_file(
+            export_path.to_string_lossy().into_owned(),
+            segments.clone(),
+            false,
+        );
         assert!(exported.ok);
         let export_data = exported.data.unwrap();
         assert_eq!(export_data.encoding, "utf-8");

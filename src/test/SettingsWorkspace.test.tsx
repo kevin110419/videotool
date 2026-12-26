@@ -47,6 +47,12 @@ const DEFAULT_CONFIG: AppConfig = {
     logprobThreshold: -1,
     usePreviousContext: true,
   },
+  translate: {
+    model: "llm-qwen3.5-9b-q4_k_m",
+    targetLanguage: "ko",
+    style: "conversational",
+    maxLineChars: 0,
+  },
   runtime: { manifestUrl: "" },
 };
 
