@@ -1,7 +1,9 @@
 use crate::paths::write_atomic;
 use crate::runtime::hardware::BackendKind;
 use crate::runtime::manifest::{is_safe_asset_id, DEFAULT_WHISPER_MODEL_ID};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Map;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -597,7 +599,38 @@ pub fn update_config(
 ) -> Result<ConfigLoadResult, ConfigError> {
     let mut loaded = load_or_init_config(path)?;
     change(&mut loaded.config);
+    save_loaded_config(path, loaded)
+}
 
+/// 설정 화면에서 바꾼 VAD·Whisper 항목만 저장한다. 나머지 항목은 파일의 현재 값을 유지한다.
+pub fn update_stt_config(
+    path: &Path,
+    vad: Map<String, serde_json::Value>,
+    whisper: Map<String, serde_json::Value>,
+) -> Result<ConfigLoadResult, ConfigError> {
+    let mut loaded = load_or_init_config(path)?;
+    loaded.config.vad = merge_changes(&loaded.config.vad, vad)?;
+    loaded.config.whisper = merge_changes(&loaded.config.whisper, whisper)?;
+    save_loaded_config(path, loaded)
+}
+
+fn merge_changes<T: Serialize + DeserializeOwned>(
+    current: &T,
+    changes: Map<String, serde_json::Value>,
+) -> Result<T, ConfigError> {
+    serde_json::to_value(current)
+        .and_then(serde_json::from_value::<Map<String, serde_json::Value>>)
+        .and_then(|mut merged| {
+            merged.extend(changes);
+            serde_json::from_value(merged.into())
+        })
+        .map_err(|err| ConfigError::Invalid(err.to_string()))
+}
+
+fn save_loaded_config(
+    path: &Path,
+    loaded: ConfigLoadResult,
+) -> Result<ConfigLoadResult, ConfigError> {
     // 파일에서 읽을 때와 같은 기준으로 검사해, 저장한 값이 다음 실행에서 되돌아가지 않게 한다.
     let rendered = render_config_toml(&loaded.config);
     let problems = match toml::from_str::<Value>(&rendered) {
@@ -904,8 +937,35 @@ entropy_threshold = 2.6
         assert_eq!(updated.config.whisper.beam_size, 3);
         assert_eq!(updated.config.whisper.model, "whisper-base-q8_0");
 
+        // 설정 화면은 바꾼 항목만 보내므로, 화면에 표시된 이전 값이 파일의 값을 덮어쓰지 않는다.
+        let raw = fs::read_to_string(&path).expect("read config");
+        fs::write(&path, raw.replace("threshold = 0.7", "threshold = 0.6")).expect("edit config");
+        let changes = |value: serde_json::Value| value.as_object().expect("object").clone();
+        let updated = update_stt_config(
+            &path,
+            Map::new(),
+            changes(serde_json::json!({ "language": "ja" })),
+        )
+        .expect("update stt");
+        assert_eq!(updated.config.vad.threshold, 0.6);
+        assert_eq!(updated.config.whisper.beam_size, 3);
+        assert_eq!(updated.config.whisper.language, "ja");
+        assert_eq!(
+            load_or_init_config(&path).expect("reload config").config,
+            updated.config
+        );
+
         // 허용 범위를 벗어난 값은 저장하지 않는다.
         let before = fs::read(&path).expect("read config");
+        for vad in [
+            serde_json::json!({ "threshold": 2 }),
+            serde_json::json!({ "threshold": null }),
+        ] {
+            assert!(matches!(
+                update_stt_config(&path, changes(vad), Map::new()),
+                Err(ConfigError::Invalid(_))
+            ));
+        }
         for change in [
             (|config: &mut AppConfig| config.whisper.beam_size = 99) as fn(&mut AppConfig),
             |config| config.whisper.logprob_threshold = 0.1,

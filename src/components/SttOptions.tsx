@@ -36,7 +36,7 @@ export function SttOptions() {
     return null;
   }
 
-  const { vad, whisper } = config;
+  const { whisper } = config;
   const models =
     overview?.assets.filter((asset) => asset.component === "whisper_model") ??
     [];
@@ -51,7 +51,7 @@ export function SttOptions() {
             value={whisper.model}
             disabled={saving}
             onChange={(e) =>
-              void saveSttSettings(vad, { ...whisper, model: e.target.value })
+              void saveSttSettings({}, { model: e.target.value })
             }
             className={SELECT_CLASS}
           >
@@ -75,10 +75,7 @@ export function SttOptions() {
             value={whisper.language}
             disabled={saving}
             onChange={(e) =>
-              void saveSttSettings(vad, {
-                ...whisper,
-                language: e.target.value,
-              })
+              void saveSttSettings({}, { language: e.target.value })
             }
             className={SELECT_CLASS}
           >

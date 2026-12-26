@@ -37,9 +37,10 @@ export function getAppBootstrap(): Promise<AppBootstrap> {
   return invokeIpc<AppBootstrap>("get_app_bootstrap");
 }
 
+/** 바꾼 항목만 보낸다. 보내지 않은 항목은 설정 파일의 현재 값을 유지한다. */
 export function saveSttSettings(
-  vad: AppConfig["vad"],
-  whisper: AppConfig["whisper"],
+  vad: Partial<AppConfig["vad"]>,
+  whisper: Partial<AppConfig["whisper"]>,
 ): Promise<AppBootstrap> {
   return invokeIpc<AppBootstrap>("save_stt_settings", { vad, whisper });
 }

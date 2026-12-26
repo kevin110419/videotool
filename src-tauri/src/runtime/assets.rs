@@ -12,7 +12,6 @@ use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
 
 /// FFmpeg/FFprobe는 매니페스트와 설치 인벤토리에 없으므로 고정 ID로 구분한다.
 pub const FFMPEG_ASSET_ID: &str = "ffmpeg";
@@ -161,7 +160,7 @@ fn disk_usage(dir: &Path) -> u64 {
 /// 자산의 파일과 인벤토리 기록을 함께 지운다. 실행 중인 작업이 없을 때만 호출해야 한다.
 pub fn delete_asset(paths: &AppPaths, db: &Database, asset_id: &str) -> Result<(), RuntimeError> {
     if asset_id == FFMPEG_ASSET_ID {
-        return remove_dir_at_once(&paths.runtimes_dir.join("ffmpeg"), || Ok(()));
+        return remove_dir_at_once(paths, &paths.runtimes_dir.join("ffmpeg"), || Ok(()));
     }
 
     let asset = get_installed_asset(db, asset_id)?
@@ -177,15 +176,16 @@ pub fn delete_asset(paths: &AppPaths, db: &Database, asset_id: &str) -> Result<(
         return Err(RuntimeError::UnsafeArchivePath(asset.install_dir));
     }
 
-    remove_dir_at_once(&install_dir, || delete_installed_asset(db, asset_id))
+    remove_dir_at_once(paths, &install_dir, || delete_installed_asset(db, asset_id))
 }
 
 pub fn delete_partial_downloads(paths: &AppPaths) -> Result<(), RuntimeError> {
-    remove_dir_at_once(&paths.downloads_dir, || Ok(()))
+    remove_dir_at_once(paths, &paths.downloads_dir, || Ok(()))
 }
 
-/// 사용 중인 파일이 있으면 일부만 지워지지 않도록, 폴더 이름을 바꿀 수 있을 때만 지운다.
+/// 사용 중인 파일이 있으면 일부만 지워지지 않도록, 폴더를 옮길 수 있을 때만 지운다.
 fn remove_dir_at_once(
+    paths: &AppPaths,
     dir: &Path,
     after_detach: impl FnOnce() -> Result<(), RuntimeError>,
 ) -> Result<(), RuntimeError> {
@@ -196,11 +196,12 @@ fn remove_dir_at_once(
         path: dir.to_path_buf(),
         source,
     };
-    let detached = dir.with_file_name(format!(".trash-{}", Uuid::new_v4()));
+    let detached = paths.new_trash_path().map_err(io_error)?;
     fs::rename(dir, &detached).map_err(io_error)?;
     if let Err(err) = after_detach() {
         let _ = fs::rename(&detached, dir);
         return Err(err);
     }
-    fs::remove_dir_all(&detached).map_err(io_error)
+    let _ = fs::remove_dir_all(&detached);
+    Ok(())
 }

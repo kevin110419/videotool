@@ -37,12 +37,10 @@ const WHISPER_FIELDS: NumberField<
 function NumberFields<Key extends string>({
   fields,
   values,
-  disabled,
   onChange,
 }: {
   fields: NumberField<Key>[];
   values: Record<Key, number>;
-  disabled?: boolean;
   onChange: (key: Key, value: number) => void;
 }) {
   return (
@@ -56,11 +54,10 @@ function NumberFields<Key extends string>({
             min={min}
             max={max}
             step={integer ? 1 : "any"}
-            disabled={disabled}
             // 입력 중인 "-"나 빈 값은 NaN이며, 빈 칸으로 두어 저장할 수 없게 한다.
             value={Number.isNaN(values[key]) ? "" : values[key]}
             onChange={(e) => onChange(key, e.target.valueAsNumber)}
-            className="min-h-8 w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 font-mono text-xs text-zinc-100 invalid:border-red-500 focus:border-blue-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            className="min-h-8 w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 font-mono text-xs text-zinc-100 invalid:border-red-500 focus:border-blue-400 focus:outline-none"
           />
           <span className="block text-[11px] text-zinc-500">
             {min} ~ {max}
@@ -71,6 +68,14 @@ function NumberFields<Key extends string>({
   );
 }
 
+function changedFields<T extends object>(saved: T, edited: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(edited).filter(
+      ([key, value]) => value !== saved[key as keyof T],
+    ),
+  ) as Partial<T>;
+}
+
 function ParameterForm({ bootstrap }: { bootstrap: AppBootstrap }) {
   const saving = useAppStore((s) => s.loading);
   const saveSttSettings = useAppStore((s) => s.saveSttSettings);
@@ -78,7 +83,8 @@ function ParameterForm({ bootstrap }: { bootstrap: AppBootstrap }) {
   const [whisper, setWhisper] = useState(bootstrap.config.whisper);
 
   // 모델과 언어는 바로 저장되므로 항상 현재 값을 유지한다.
-  const { model, language } = bootstrap.config.whisper;
+  const saved = bootstrap.config;
+  const { model, language } = saved.whisper;
   const buttonClass =
     "rounded-md border px-3 py-1.5 font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-50";
 
@@ -87,7 +93,10 @@ function ParameterForm({ bootstrap }: { bootstrap: AppBootstrap }) {
       className="space-y-4 text-xs"
       onSubmit={(e) => {
         e.preventDefault();
-        void saveSttSettings(vad, { ...whisper, model, language });
+        void saveSttSettings(
+          changedFields(saved.vad, vad),
+          changedFields(saved.whisper, { ...whisper, model, language }),
+        );
       }}
     >
       <fieldset className="space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
@@ -105,7 +114,6 @@ function ParameterForm({ bootstrap }: { bootstrap: AppBootstrap }) {
         <NumberFields
           fields={VAD_FIELDS}
           values={vad}
-          disabled={!vad.enabled}
           onChange={(key, value) => setVad({ ...vad, [key]: value })}
         />
       </fieldset>
