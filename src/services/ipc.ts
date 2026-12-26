@@ -45,6 +45,12 @@ export function saveSttSettings(
   return invokeIpc<AppBootstrap>("save_stt_settings", { vad, whisper });
 }
 
+export function saveTranslateSettings(
+  translate: Partial<AppConfig["translate"]>,
+): Promise<AppBootstrap> {
+  return invokeIpc<AppBootstrap>("save_translate_settings", { translate });
+}
+
 export function reloadAppConfig(): Promise<AppBootstrap> {
   return invokeIpc<AppBootstrap>("reload_config");
 }

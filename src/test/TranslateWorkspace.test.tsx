@@ -98,6 +98,12 @@ describe("TranslateWorkspace independent workflow (Phase 7)", () => {
                 logprobThreshold: -1,
                 usePreviousContext: true,
               },
+              translate: {
+                model: "llm-qwen3.5-9b-q4_k_m",
+                targetLanguage: "ko",
+                style: "conversational",
+                maxLineChars: 0,
+              },
             },
             configRecovered: false,
             configRecoveryNotes: [],
@@ -158,7 +164,6 @@ describe("TranslateWorkspace independent workflow (Phase 7)", () => {
     expect(
       screen.getByRole("heading", { name: "로컬 LLM 자막 번역 작업 영역" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Qwen3.5-9B (Q4_K_M)")).toBeInTheDocument();
     expect(screen.getByText("8192")).toBeInTheDocument();
 
     // 외부 SRT 불러오기 -> 원본 세그먼트 로드 확인
@@ -221,14 +226,16 @@ describe("TranslateWorkspace independent workflow (Phase 7)", () => {
     });
 
     expect(screen.getByText("CPU 자동 폴백 적용")).toBeInTheDocument();
-    expect(
-      screen.getByDisplayValue("안녕하세요, 세상."),
-    ).toBeInTheDocument();
+    // 원문은 그대로 두고 번역문을 나란히 표시한다.
+    expect(screen.getByLabelText("자막 #1 텍스트")).toHaveValue("Hello world.");
+    expect(screen.getByLabelText("자막 #1 번역문")).toHaveValue(
+      "안녕하세요, 세상.",
+    );
     expect(
       screen.getByDisplayValue("로컬 LLM 번역이 동작합니다."),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "SRT 저장" }),
+      screen.getByRole("button", { name: "자막 저장" }),
     ).toBeEnabled();
   });
 
@@ -336,16 +343,79 @@ describe("TranslateWorkspace independent workflow (Phase 7)", () => {
       useTranslateStore.getState().handleTranslateCompleted({
         source,
         sourcePath: path,
+        targetLanguage: "ko",
         segments: translated,
       } as TranslateRunResult);
+      const done = [{ ...corrected[0], translation: "안녕하세요." }];
+      expect(useSubtitleStore.getState().segments).toEqual(done);
       await useSubtitleStore.getState().exportToDialog();
       expect(saveDialogMock.mock.lastCall?.[0].defaultPath).toBe(translatedName);
 
-      // 편집기에는 번역문이 있지만 두 번째 실행도 고친 원문을 번역해야 한다.
+      // 두 번째 실행도 고친 원문을 번역해야 한다.
       await useTranslateStore.getState().runTranslate();
-      expect(sentSegments()).toEqual([corrected, corrected]);
+      expect(sentSegments()).toEqual([corrected, done]);
     },
   );
+
+  it("saves each option at once and shows the size of a model that is not installed", async () => {
+    const user = userEvent.setup();
+    const answer = invokeMock.getMockImplementation()!;
+    const asset = (id: string, version: string, installed: boolean) => ({
+      id,
+      component: "llm_model",
+      version,
+      downloadBytes: 2 * 1024 ** 3,
+      installed: installed ? { version, diskBytes: 1 } : undefined,
+      updateAvailable: false,
+    });
+    let bootstrap: { config: { translate: Record<string, unknown> } };
+    invokeMock.mockImplementation(async (command, args) => {
+      if (command === "get_asset_overview") {
+        return {
+          ok: true,
+          data: {
+            assets: [
+              asset("llm-qwen3.5-9b-q4_k_m", "9B", true),
+              asset("llm-qwen3.5-4b-q4_k_m", "4B", false),
+            ],
+            partialBytes: 0,
+          },
+        };
+      }
+      if (command === "save_translate_settings") {
+        Object.assign(bootstrap.config.translate, args.translate);
+        return { ok: true, data: structuredClone(bootstrap) };
+      }
+      const response = await answer(command, args);
+      if (command === "get_app_bootstrap") {
+        bootstrap = structuredClone(response.data);
+      }
+      return response;
+    });
+    render(<App />);
+
+    await user.selectOptions(await screen.findByLabelText("번역 모델"), "4B (2.00 GiB)");
+    expect(await screen.findByText(/다음 번역 실행 시 다운로드합니다/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("대상 언어"), "일본어");
+    await user.selectOptions(screen.getByLabelText("번역 스타일"), "격식체");
+    const lineChars = () => screen.getByLabelText(/한 줄 권장 글자 수/);
+    await user.type(lineChars(), "5");
+    await user.tab();
+    await user.clear(lineChars());
+    await user.type(lineChars(), "13");
+    await user.tab();
+
+    expect(
+      invokeMock.mock.calls
+        .filter(([command]) => command === "save_translate_settings")
+        .map(([, args]) => args.translate),
+    ).toEqual([
+      { model: "llm-qwen3.5-4b-q4_k_m" },
+      { targetLanguage: "ja" },
+      { style: "formal" },
+      { maxLineChars: 13 },
+    ]);
+  });
 
   it("does not start a translation when a subtitle text is empty", async () => {
     const segments = [{ id: "s1", startMs: 0, endMs: 900, text: "Hello." }];

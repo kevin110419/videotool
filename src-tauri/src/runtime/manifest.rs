@@ -392,9 +392,36 @@ fn whisper_model(
     }
 }
 
+fn llm_model(
+    id: &str,
+    version: &str,
+    repository: &str,
+    file_name: &str,
+    sha256: &str,
+    size_bytes: u64,
+    recommended_vram_mb: Option<u64>,
+) -> ManifestAsset {
+    ManifestAsset {
+        id: id.to_string(),
+        kind: AssetKind::Model,
+        component: RuntimeComponent::LlmModel,
+        version: version.to_string(),
+        os: None,
+        arch: None,
+        backend: None,
+        url: format!("https://huggingface.co/{repository}/resolve/main/{file_name}"),
+        sha256: sha256.to_string(),
+        size_bytes,
+        archive_format: ArchiveFormat::Raw,
+        recommended_vram_mb,
+        entrypoint: Some(file_name.to_string()),
+        companion_archives: Vec::new(),
+    }
+}
+
 /// 내장 기본 자산 카탈로그.
 /// STT(whisper.cpp, Whisper 모델, ONNX Runtime CPU, Silero VAD v6.3) 및
-/// 번역(llama.cpp b13563, Qwen3.5-9B-Q4_K_M)을 공식 릴리즈 URL·SHA-256으로 고정한다.
+/// 번역(llama.cpp b13563, GGUF 모델)을 공식 릴리즈 URL·SHA-256으로 고정한다.
 pub fn default_catalog() -> ManifestCatalog {
     let assets = vec![
         // whisper.cpp 공식 릴리즈 (ggml-org/whisper.cpp b5907). Windows Vulkan 파일은 앱에 포함한다.
@@ -657,23 +684,43 @@ pub fn default_catalog() -> ManifestCatalog {
             entrypoint: Some("llama-b13563/llama-server".to_string()),
             companion_archives: Vec::new(),
         },
-        // PRESET-05 확정 기본 로컬 LLM GGUF 모델 (unsloth/Qwen3.5-9B-GGUF Q4_K_M)
-        ManifestAsset {
-            id: DEFAULT_LLM_MODEL_ID.to_string(),
-            kind: AssetKind::Model,
-            component: RuntimeComponent::LlmModel,
-            version: "Qwen3.5-9B-Q4_K_M".to_string(),
-            os: None,
-            arch: None,
-            backend: None,
-            url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf".to_string(),
-            sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8".to_string(),
-            size_bytes: 5_680_522_464,
-            archive_format: ArchiveFormat::Raw,
-            recommended_vram_mb: Some(7168),
-            entrypoint: Some("Qwen3.5-9B-Q4_K_M.gguf".to_string()),
-            companion_archives: Vec::new(),
-        },
+        // PRESET-05·PRESET-09 확정 번역 GGUF 모델
+        llm_model(
+            "llm-qwen3.5-4b-q4_k_m",
+            "Qwen3.5-4B-Q4_K_M",
+            "unsloth/Qwen3.5-4B-GGUF",
+            "Qwen3.5-4B-Q4_K_M.gguf",
+            "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+            2_740_937_888,
+            None,
+        ),
+        llm_model(
+            DEFAULT_LLM_MODEL_ID,
+            "Qwen3.5-9B-Q4_K_M",
+            "unsloth/Qwen3.5-9B-GGUF",
+            "Qwen3.5-9B-Q4_K_M.gguf",
+            "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+            5_680_522_464,
+            Some(7168),
+        ),
+        llm_model(
+            "llm-gemma-4-e4b-qat-q4_0",
+            "Gemma-4-E4B-QAT-Q4_0",
+            "google/gemma-4-E4B-it-qat-q4_0-gguf",
+            "gemma-4-E4B_q4_0-it.gguf",
+            "676c35070db6dbe52f93e9c864ee0fba4eddea94b9c875d9cb10daff453fbaee",
+            5_154_941_280,
+            None,
+        ),
+        llm_model(
+            "llm-gemma-4-12b-qat-q4_0",
+            "Gemma-4-12B-QAT-Q4_0",
+            "google/gemma-4-12B-it-qat-q4_0-gguf",
+            "gemma-4-12b-it-qat-q4_0.gguf",
+            "93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b",
+            6_975_879_296,
+            None,
+        ),
     ];
 
     ManifestCatalog {
@@ -722,6 +769,9 @@ mod tests {
             "whisper-large-v3-f16",
             DEFAULT_SILERO_VAD_MODEL_ID,
             DEFAULT_LLM_MODEL_ID,
+            "llm-qwen3.5-4b-q4_k_m",
+            "llm-gemma-4-e4b-qat-q4_0",
+            "llm-gemma-4-12b-qat-q4_0",
         ] {
             assert!(
                 catalog.assets.iter().any(|asset| asset.id == id),

@@ -103,6 +103,7 @@ pub fn run() {
             commands::jobs::cancel_current_job,
             commands::jobs::set_download_paused,
             commands::save_stt_settings,
+            commands::save_translate_settings,
             commands::media::check_ffmpeg_status,
             commands::media::ensure_ffmpeg_runtime,
             commands::media::load_media_files,

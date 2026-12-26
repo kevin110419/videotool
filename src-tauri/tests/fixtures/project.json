@@ -23,6 +23,7 @@
   ],
   "subtitles": {
     "sourcePath": "C:\\videos\\main.mkv",
+    "translationLanguage": "ko",
     "segments": [
       {
         "startMs": 1000,

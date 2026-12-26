@@ -126,6 +126,8 @@ const cutRanges = () =>
     .getState()
     .clips.map((clip) => [clip.fileName, clip.sourceStartSec, clip.sourceEndSec]);
 const texts = () => useSubtitleStore.getState().segments.map((seg) => seg.text);
+const translations = () =>
+  useSubtitleStore.getState().segments.map((seg) => seg.translation);
 const undo = () => act(() => useHistoryStore.getState().undo());
 const redo = () => act(() => useHistoryStore.getState().redo());
 const segment = (id: string, startMs: number, text: string) => ({
@@ -195,20 +197,19 @@ function makeFixtureEdits() {
   timeline.addClipFromMedia(intro, { startSec: 0, endSec: 12.5 });
   timeline.addClipFromMedia(main, { startSec: 0, endSec: 7.1000000000000005 });
 
-  const originals = [
-    { id: "stt-1", startMs: 1_000, endMs: 2_500, text: 'Hello\n"world"' },
-    { id: "stt-2", startMs: 3_000, endMs: 4_001, text: "Bye" },
-  ];
-  useTranslateStore.setState({
-    lastInput: { sourcePath: MAIN, segments: originals },
-  });
   useSubtitleStore.getState().setSegments(
     [
-      { ...originals[0], text: "안녕\n세계" },
-      { ...originals[1], text: "" },
+      {
+        id: "stt-1",
+        startMs: 1_000,
+        endMs: 2_500,
+        text: 'Hello\n"world"',
+        translation: "안녕\n세계",
+      },
+      { id: "stt-2", startMs: 3_000, endMs: 4_001, text: "Bye", translation: "" },
     ],
     MAIN,
-    true,
+    "ko",
   );
 }
 
@@ -264,15 +265,18 @@ describe("undo and redo", () => {
     act(() =>
       useTranslateStore.getState().handleTranslateCompleted({
         sourcePath: MAIN,
+        targetLanguage: "ko",
         segments: [segment("stt-1", 0, "안녕"), segment("stt-2", 2_000, "잘 가")],
       } as unknown as TranslateRunResult),
     );
-    expect(texts()).toEqual(["안녕", "잘 가"]);
+    expect(texts()).toEqual(["Hello", "Bye"]);
+    expect(translations()).toEqual(["안녕", "잘 가"]);
 
     undo();
     expect(texts()).toEqual(["Hello", "Bye"]);
+    expect(translations()).toEqual([undefined, undefined]);
     expect(useSubtitleStore.getState()).toMatchObject({
-      translated: false,
+      translationLanguage: null,
       sourcePath: MAIN,
     });
     undo();
@@ -280,8 +284,8 @@ describe("undo and redo", () => {
     expect(useSubtitleStore.getState().sourcePath).toBe("C:\\subs\\a.srt");
     redo();
     redo();
-    expect(texts()).toEqual(["안녕", "잘 가"]);
-    expect(useSubtitleStore.getState().translated).toBe(true);
+    expect(translations()).toEqual(["안녕", "잘 가"]);
+    expect(useSubtitleStore.getState().translationLanguage).toBe("ko");
   });
 
   it("groups continuous typing per subtitle and keeps cut and subtitle edits in one order", () => {
@@ -415,10 +419,8 @@ describe("project files", () => {
     for (const clip of useTimelineStore.getState().clips) {
       expect(clip.mediaId).toBe(registry.get(clip.mediaPath)!.id);
     }
-    // 원문은 재번역에 쓸 수 있게 함께 복원된다.
-    expect(
-      useTranslateStore.getState().lastInput?.segments.map((seg) => seg.text),
-    ).toEqual(['Hello\n"world"', "Bye"]);
+    expect(texts()).toEqual(['Hello\n"world"', "Bye"]);
+    expect(translations()).toEqual(["안녕\n세계", ""]);
 
     // 바뀐 내용이 없으므로 다음 저장은 대화상자 없이 같은 파일에 한다.
     saveDialogMock.mockClear();
@@ -426,6 +428,28 @@ describe("project files", () => {
     expect(saveDialogMock).not.toHaveBeenCalled();
     await useProjectStore.getState().saveProject(true);
     expect(saveDialogMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens subtitles saved by an earlier version without the original or language", async () => {
+    openDialogMock.mockResolvedValue(PROJECT_PATH);
+    handlers.open_project = ({ path }) => ({
+      project: {
+        videotoolProject: 1,
+        media: [],
+        cuts: [],
+        subtitles: {
+          segments: [{ startMs: 0, endMs: 900, translation: "안녕" }],
+        },
+      },
+      projectPath: path,
+      missingFiles: [],
+    });
+    await useProjectStore.getState().openProject();
+    await useProjectStore.getState().resolvePending("discard");
+
+    expect(texts()).toEqual([""]);
+    expect(translations()).toEqual(["안녕"]);
+    expect(await useProjectStore.getState().prepareClose()).toBe(true);
   });
 
   it("does not add a cut for media that was saved without one", async () => {
@@ -467,7 +491,7 @@ describe("project files", () => {
     expect(screen.getByTestId("timeline-clip-0")).not.toHaveTextContent(
       "원본 파일 없음",
     );
-    expect(texts()).toEqual(["안녕\n세계", ""]);
+    expect(translations()).toEqual(["안녕\n세계", ""]);
     expect(buildProject().cuts).toEqual(fixture.cuts);
   });
 

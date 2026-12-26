@@ -18,7 +18,7 @@ flowchart TB
         ORCH["작업 스케줄러 / 파이프라인 오케스트레이터"]
         DLM["하드웨어 감지기 & 온디맨드 다운로드 매니저"]
         CV["장면 분석·분류 모듈 (CV + ONNX Runtime)"]
-        SUBE["자막 엔진 (SRT/ASS/VTT, 타임코드 동기화, 사전 적용)"]
+        SUBE["자막 엔진 (SRT, 타임코드 동기화, 사전 적용)"]
         DB["SQLite (프로젝트·사전·캐시·매니페스트)"]
     end
 
@@ -98,7 +98,7 @@ flowchart TB
 | 구분 | 기술 | 선정 이유 |
 |---|---|---|
 | **LLM 추론 엔진** | **`llama.cpp` (`llama-server` 로컬 사이드카)** | `whisper.cpp`와 동일한 `ggml` 생태계로 **CUDA / Vulkan / ROCm / CPU**를 모두 공식 지원한다. 번역 청크마다 프로세스를 재기동하지 않고 로컬 loopback(`127.0.0.1`, 동적 포트 + 일회성 세션 토큰) HTTP 서버로 유지하여 모델 재로딩 비용을 제거한다. |
-| **모델 포맷** | **GGUF** (Q4_K_M / Q5_K_M / Q8_0 양자화) | 다국어 성능이 검증된 오픈 웨이트 모델(예: Qwen2.5/Qwen3, Gemma 2/3 계열 등)을 매니페스트 카탈로그에서 선택 다운로드. |
+| **모델 포맷** | **GGUF** (Q4_K_M / Q4_0 양자화) | 오픈 웨이트 모델(`Qwen3.5-9B`(기본값)·`Qwen3.5-4B` `Q4_K_M`, `Gemma 4 E4B QAT`·`Gemma 4 12B QAT` `Q4_0`)을 매니페스트 카탈로그에서 선택 다운로드. |
 | **출력 정합성 보장** | `llama.cpp` GBNF Grammar / JSON Schema 제약 디코딩 | 세그먼트 ID와 번역문 매핑의 구조화 출력을 강제하여 타임스탬프 누락·밀림 방지. |
 | **용어집(사용자 사전) 연동** | Rust `aho-corasick` 매칭 기반 동적 프롬프트 주입 | 현재 청크에 출현한 용어만 선별 주입하여 컨텍스트 길이 절약 및 용어 준수율 극대화. |
 
@@ -157,8 +157,8 @@ flowchart TB
 | 구분 | 기술 | 용도 |
 |---|---|---|
 | **로컬 DB** | **SQLite (`rusqlite`, bundled)** | 프로젝트 이력, 컷 후보 캐시, 사용자 사전 프로파일 및 용어 데이터, 설치된 런타임/모델 인벤토리 관리. |
-| **자막 파싱/생성** | **Rust 자체 자막 모듈** | SRT, ASS, VTT 파싱·직렬화, 타임코드 산술 연산, 컷 편집 구간 기준 자막 자동 분할·오프셋 재계산. |
-| **프로젝트 파일** | **JSON (`serde_json`, 형식 버전 포함)** | 원본 파일 경로, 컷 목록, 자막 트랙(세그먼트별 원문·번역문) 저장. 임시 파일에 쓴 뒤 교체하여 저장 중 종료되어도 기존 파일을 유지한다. |
+| **자막 파싱/생성** | **Rust 자체 자막 모듈** | SRT 파싱·직렬화, 타임코드 산술 연산, 컷 편집 구간 기준 자막 자동 분할·오프셋 재계산. |
+| **프로젝트 파일** | **JSON (`serde_json`, 형식 버전 포함)** | 원본 파일 경로, 컷 목록, 자막 트랙(세그먼트별 원문·번역문, 번역문의 언어) 저장. 임시 파일에 쓴 뒤 교체하여 저장 중 종료되어도 기존 파일을 유지한다. |
 | **설정 파일** | **JSON / TOML** | 앱 전역 설정, 장면 탐지 프리셋, 사용자 사전 Import/Export(JSON, CSV via `csv` 크레이트). |
 
 ---
@@ -180,7 +180,7 @@ videotool/
 │   │   ├── vision/             # 동영상 분류, CV 레이아웃 분석, ONNX 추론, 컷 후보 생성
 │   │   ├── stt/                # Silero VAD + whisper.cpp 오케스트레이션
 │   │   ├── translate/          # llama.cpp 서버 관리, 청킹 번역, 검증
-│   │   ├── subtitle/           # SRT/ASS/VTT 포맷터, 타임코드 동기화, 사전 적용기
+│   │   ├── subtitle/           # SRT 파서·포맷터, 타임코드 동기화, 사전 적용기
 │   │   ├── dictionary/         # 사용자 사전 CRUD 및 패턴 매칭 엔진
 │   │   ├── runtime/            # GPU 감지, 온디맨드 다운로더, 백엔드/폴백 관리자
 │   │   ├── jobs/               # 비동기 작업 큐 및 취소 관리
@@ -228,7 +228,7 @@ videotool/
 | **설치 패키지** | Tauri Bundler — Windows: `NSIS`(user·admin), Linux: `AppImage`/`.deb` | Windows user 버전은 관리자 권한 없이 현재 사용자의 `%LOCALAPPDATA%\videotool`에, admin 버전은 관리자 권한으로 모든 사용자용 `C:\Program Files\videotool`에 기본 설치. 기본 설치 파일에는 경량 UI·Rust 코어만 포함하여 초기 다운로드 크기 최소화. |
 | **Linux 자동 빌드** | GitHub Actions `.github/workflows/linux-build.yml` (`ubuntu-24.04`) | `main`에 앱 소스 변경이 푸시되면 `.deb`와 `AppImage`를 빌드해 실행 결과의 아티팩트로 보관한다. 테스트는 실행하지 않는다. |
 | **앱 업데이트 (`추가`, `F-12-1`)** | **Tauri v2 `tauri-plugin-updater` + `tauri-plugin-process`** | 정적 JSON 엔드포인트(`latest.json`) 기반 버전 확인, Ed25519(minisign) 서명 검증, Windows `NSIS` 및 Linux `AppImage` 인앱 업그레이드·재시작 지원(`.deb` 환경은 릴리즈 다운로드 안내 폴백). |
-| **단위 / 통합 테스트** | Rust `cargo test`, Frontend `Vitest` + `Testing Library` | 타임코드 동기화, SRT/ASS/VTT 파싱, 사용자 사전 치환, 컷 후보 시간축 병합, FFmpeg 명령 생성, JSON 청크 파싱 검증. |
+| **단위 / 통합 테스트** | Rust `cargo test`, Frontend `Vitest` + `Testing Library` | 타임코드 동기화, SRT 파싱, 사용자 사전 치환, 컷 후보 시간축 병합, FFmpeg 명령 생성, JSON 청크 파싱 검증. |
 | **E2E / 회귀 테스트** | 합성 테스트 영상(3분할 레이아웃·음성 포함 샘플) 기반 자동 파이프라인 테스트 | 자르기/병합 프레임 정합성, 3분할 장면 탐지 재현율, STT→사전→번역 파이프라인 회귀 검증. |
 
 ---

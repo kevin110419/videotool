@@ -935,7 +935,7 @@ entropy_threshold = 2.4
     let mut edited_stt = stt_res.segments.clone();
     edited_stt[0].text = "Hello everyone, welcome to videotool v0.8.".to_string();
     let stt_srt_path = temp.path().join("stt_edited.srt");
-    export_srt_file(&stt_srt_path, &edited_stt).expect("export stt srt");
+    export_srt_file(&stt_srt_path, &edited_stt, false).expect("export stt srt");
     assert!(!fs::read(&stt_srt_path).expect("read").starts_with(&[0xEF, 0xBB, 0xBF]));
     let reimported_stt = import_srt_file(&stt_srt_path).expect("reimport");
     assert_eq!(reimported_stt.segments.len(), edited_stt.len());
@@ -962,6 +962,7 @@ entropy_threshold = 2.4
                     &db_c2,
                     &rt_c2,
                     segs_for_tr,
+                    None,
                     TranslateInputSource::SttSubtitles,
                     Some(speech_mp4.to_string_lossy().into_owned()),
                     Some(&manifest_c2),
@@ -1012,6 +1013,7 @@ entropy_threshold = 2.4
                     &db_c3,
                     &rt_c3,
                     ext_segs,
+                    None,
                     TranslateInputSource::ExternalFile,
                     ext_src,
                     Some(&manifest_c3),
@@ -1032,7 +1034,7 @@ entropy_threshold = 2.4
     verify_translation_alignment(&ext_imported.segments, &ext_res.segments).expect("ext alignment");
 
     let translated_out = temp.path().join("standalone_external_ko.srt");
-    export_srt_file(&translated_out, &ext_res.segments).expect("export translated");
+    export_srt_file(&translated_out, &ext_res.segments, false).expect("export translated");
     assert_eq!(
         import_srt_file(&translated_out).expect("reimport translated").segments,
         ext_res.segments

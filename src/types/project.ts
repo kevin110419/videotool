@@ -19,6 +19,7 @@ export interface ProjectFile {
   cuts: ProjectCut[];
   subtitles?: {
     sourcePath?: string;
+    translationLanguage?: string;
     segments: ProjectSubtitle[];
   };
 }

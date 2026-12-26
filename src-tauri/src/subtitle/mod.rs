@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 pub const DEFAULT_SUBTITLE_FORMAT: SubtitleFormat = SubtitleFormat::Srt;
-pub const DEFAULT_SUBTITLE_ENCODING: &str = "utf-8";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -56,6 +55,8 @@ pub enum SubtitleError {
     EmptySubtitles,
     #[error("잘못된 자막 데이터 (세그먼트 #{index}): {message}")]
     ValidationError { index: usize, message: String },
+    #[error("같은 이름의 파일이 이미 있습니다. 덮어쓰려면 파일 이름에 확장자를 붙여 저장해 주세요: {0}")]
+    AlreadyExists(String),
     #[error("자막 파일 입출력 오류 ({path}): {source}")]
     Io {
         path: String,
@@ -118,9 +119,19 @@ pub fn import_srt_file(path: &Path) -> Result<SubtitleDocument, SubtitleError> {
 pub fn export_srt_file(
     path: &Path,
     segments: &[SubtitleSegment],
+    utf8_bom: bool,
 ) -> Result<SubtitleExportResult, SubtitleError> {
     let final_path = normalize_srt_export_path(path);
-    let serialized = srt::serialize_srt(segments)?;
+    // 저장 대화상자는 확장자를 붙이기 전의 이름으로만 덮어쓰기를 확인했다.
+    if final_path != path && final_path.exists() {
+        return Err(SubtitleError::AlreadyExists(
+            final_path.to_string_lossy().into_owned(),
+        ));
+    }
+    let mut serialized = srt::serialize_srt(segments)?;
+    if utf8_bom {
+        serialized.insert(0, '\u{FEFF}');
+    }
 
     if let Some(parent) = final_path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
@@ -139,7 +150,42 @@ pub fn export_srt_file(
     Ok(SubtitleExportResult {
         path: final_path.to_string_lossy().into_owned(),
         format: DEFAULT_SUBTITLE_FORMAT,
-        encoding: DEFAULT_SUBTITLE_ENCODING.to_string(),
+        encoding: if utf8_bom { "utf-8-bom" } else { "utf-8" }.to_string(),
         segment_count: segments.len(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn exports_with_or_without_bom_and_does_not_overwrite_an_unconfirmed_name() {
+        let dir = TempDir::new().expect("temp dir");
+        let segments = [SubtitleSegment {
+            id: "sub-1".to_string(),
+            start_ms: 0,
+            end_ms: 1_000,
+            text: "안녕".to_string(),
+        }];
+
+        for utf8_bom in [false, true] {
+            let name = dir.path().join(format!("talk.v{}", u8::from(utf8_bom)));
+            let saved = export_srt_file(&name, &segments, utf8_bom).expect("export");
+            assert!(saved.path.ends_with(".srt"));
+
+            let raw = fs::read_to_string(&saved.path).expect("utf-8 file");
+            assert_eq!(raw.starts_with('\u{FEFF}'), utf8_bom);
+            let path = Path::new(&saved.path);
+            let imported = import_srt_file(path).expect("import").segments;
+            assert_eq!(imported[0].text, segments[0].text);
+
+            assert!(matches!(
+                export_srt_file(&name, &segments, utf8_bom),
+                Err(SubtitleError::AlreadyExists(_))
+            ));
+            export_srt_file(path, &segments, utf8_bom).expect("overwrite");
+        }
+    }
 }

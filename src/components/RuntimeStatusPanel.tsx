@@ -6,7 +6,7 @@ import type {
   BackendKind,
   RuntimeStatusSnapshot,
 } from "../types/runtime";
-import { SELECT_CLASS } from "./SttOptions";
+import { SELECT_CLASS } from "./ModelSelect";
 
 const BACKEND_LABELS: Record<BackendKind, string> = {
   cuda: "CUDA (NVIDIA)",

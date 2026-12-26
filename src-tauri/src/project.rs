@@ -61,6 +61,9 @@ pub struct ProjectSubtitles {
     /// 자막을 만든 영상 또는 불러온 자막 파일의 경로
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_path: Option<String>,
+    /// 번역문의 언어 코드. 이전 버전에서 저장한 파일에는 없다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_language: Option<String>,
     #[serde(default)]
     pub segments: Vec<ProjectSubtitle>,
 }
@@ -388,6 +391,7 @@ mod tests {
             ],
             subtitles: Some(ProjectSubtitles {
                 source_path: Some("C:\\영상\\talk.srt".to_string()),
+                translation_language: Some("ko".to_string()),
                 segments: vec![
                     ProjectSubtitle {
                         start_ms: 1_000,

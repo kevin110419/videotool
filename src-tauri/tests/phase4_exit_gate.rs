@@ -49,14 +49,14 @@ fn phase4_exit_gate_srt_import_readonly_edit_export_and_lossless_roundtrip() {
     let hash_after = sha256_bytes(&fs::read(&source_path).expect("read after"));
     assert_eq!(hash_before, hash_after, "원본 외부 자막 파일은 변경되면 안 됩니다.");
 
-    // 2) 텍스트 및 타임코드 수정 후 PRESET-02(SRT, UTF-8 BOM 없음)로 내보내기
+    // 2) 텍스트 및 타임코드 수정 후 SRT(UTF-8, BOM 없음)로 내보내기
     let mut edited: Vec<SubtitleSegment> = imported.segments;
     edited[0].start_ms = 250;
     edited[0].end_ms = 2_400;
     edited[0].text = "수정된 첫 번째 줄\n수정된 두 번째 줄".to_string();
 
     let exported_path = temp.path().join("exported.srt");
-    let export_result = export_srt_file(&exported_path, &edited).expect("export edited srt");
+    let export_result = export_srt_file(&exported_path, &edited, false).expect("export edited srt");
     assert_eq!(export_result.format, SubtitleFormat::Srt);
     assert_eq!(export_result.encoding, "utf-8");
     assert_eq!(export_result.segment_count, 2);
@@ -65,7 +65,7 @@ fn phase4_exit_gate_srt_import_readonly_edit_export_and_lossless_roundtrip() {
     let exported_bytes = fs::read(&exported_path).expect("read exported bytes");
     assert!(
         !exported_bytes.starts_with(&[0xEF, 0xBB, 0xBF]),
-        "PRESET-02 규격에 따라 UTF-8 BOM이 없어야 합니다."
+        "UTF-8 BOM이 없어야 합니다."
     );
     let exported_text = String::from_utf8(exported_bytes).expect("valid utf-8");
     assert!(exported_text.starts_with("1\n00:00:00,250 --> 00:00:02,400\n"));

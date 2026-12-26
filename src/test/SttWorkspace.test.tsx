@@ -106,6 +106,12 @@ describe("SttWorkspace independent workflow (Phase 6)", () => {
                 logprobThreshold: -1,
                 usePreviousContext: true,
               },
+              translate: {
+                model: "llm-qwen3.5-9b-q4_k_m",
+                targetLanguage: "ko",
+                style: "conversational",
+                maxLineChars: 0,
+              },
             },
             configRecovered: false,
             configRecoveryNotes: [],
@@ -228,7 +234,7 @@ describe("SttWorkspace independent workflow (Phase 6)", () => {
     ).toBeInTheDocument();
     expect(useSubtitleStore.getState().segments).toHaveLength(2);
     expect(
-      screen.getByRole("button", { name: "SRT 저장" }),
+      screen.getByRole("button", { name: "자막 저장" }),
     ).toBeEnabled();
   });
 });

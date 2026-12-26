@@ -171,7 +171,7 @@ pub fn parse_srt(input: &str) -> Result<Vec<SubtitleSegment>, SubtitleError> {
     Ok(segments)
 }
 
-/// 자막 세그먼트 목록을 검증하고 `PRESET-02` 규격(SRT, UTF-8 BOM 없음, LF)으로 직렬화한다.
+/// 자막 세그먼트 목록을 검증하고 SRT(LF 줄바꿈)로 직렬화한다. BOM은 파일로 저장할 때 붙인다.
 pub fn serialize_srt(segments: &[SubtitleSegment]) -> Result<String, SubtitleError> {
     if segments.is_empty() {
         return Err(SubtitleError::EmptySubtitles);
@@ -306,7 +306,7 @@ mod tests {
 
         let dir = TempDir::new().expect("temp dir");
         let export_path = dir.path().join("exported"); // 확장자 미포함 시 .srt 자동 부여
-        let result = export_srt_file(&export_path, &segments).expect("export srt");
+        let result = export_srt_file(&export_path, &segments, false).expect("export srt");
 
         assert!(result.path.ends_with(".srt"));
         assert_eq!(result.encoding, "utf-8");

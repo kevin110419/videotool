@@ -1,6 +1,9 @@
 use crate::paths::write_atomic;
 use crate::runtime::hardware::BackendKind;
-use crate::runtime::manifest::{is_safe_asset_id, DEFAULT_WHISPER_MODEL_ID};
+use crate::runtime::manifest::{
+    is_safe_asset_id, DEFAULT_LLM_MODEL_ID, DEFAULT_WHISPER_MODEL_ID,
+};
+use crate::translate::chunker::{find_target_language, TranslateStyle, TARGET_LANGUAGES};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
@@ -39,6 +42,9 @@ const WHISPER_LOGPROB_THOLD_MAX: f64 = 0.0;
 const WHISPER_LANGUAGES: [&str; 14] = [
     "auto", "ko", "en", "ja", "zh", "es", "fr", "de", "ru", "pt", "it", "vi", "th", "id",
 ];
+// PRESET-09 확정: 한 줄 권장 최대 글자 수의 허용 범위 (0은 제한 없음)
+const TRANSLATE_MAX_LINE_CHARS_MIN: u32 = 10;
+const TRANSLATE_MAX_LINE_CHARS_MAX: u32 = 60;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -164,6 +170,28 @@ impl Default for WhisperConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslateConfig {
+    /// 매니페스트의 번역 모델 자산 ID
+    pub model: String,
+    pub target_language: String,
+    pub style: TranslateStyle,
+    /// 한 줄 권장 최대 글자 수. 0이면 제한하지 않는다.
+    pub max_line_chars: u32,
+}
+
+impl Default for TranslateConfig {
+    fn default() -> Self {
+        Self {
+            model: DEFAULT_LLM_MODEL_ID.to_string(),
+            target_language: TARGET_LANGUAGES[0].code.to_string(),
+            style: TranslateStyle::default(),
+            max_line_chars: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaConfig {
@@ -191,6 +219,7 @@ pub struct AppConfig {
     pub media: MediaConfig,
     pub vad: VadConfig,
     pub whisper: WhisperConfig,
+    pub translate: TranslateConfig,
     pub runtime: RuntimeConfig,
 }
 
@@ -202,6 +231,7 @@ impl Default for AppConfig {
             media: MediaConfig::default(),
             vad: VadConfig::default(),
             whisper: WhisperConfig::default(),
+            translate: TranslateConfig::default(),
             runtime: RuntimeConfig::default(),
         }
     }
@@ -530,7 +560,65 @@ fn parse_and_validate(root: &toml::map::Map<String, Value>) -> (AppConfig, Vec<S
         notes.push("[whisper] 섹션이 누락되어 기본값으로 복구했습니다.".to_string());
     }
 
-    // [runtime] 섹션은 선택 항목으로 두어 기존 config.toml과 호환성을 유지한다.
+    // [translate]와 [runtime] 섹션은 선택 항목으로 두어 기존 config.toml과 호환성을 유지한다.
+    match root.get("translate").map(Value::as_table) {
+        None => {}
+        Some(None) => {
+            notes.push("[translate] 섹션 형식이 올바르지 않아 기본값으로 복구했습니다.".to_string());
+        }
+        Some(Some(translate)) => {
+            match translate.get("model").map(|v| v.as_str().map(str::trim)) {
+                None => {}
+                Some(Some(id)) if is_safe_asset_id(id) => config.translate.model = id.to_string(),
+                Some(_) => notes.push(format!(
+                    "translate.model 값이 올바른 모델 ID가 아니어서 기본값(\"{}\")으로 복구했습니다.",
+                    defaults.translate.model
+                )),
+            }
+            if let Some(value) = translate.get("target_language") {
+                match value.as_str().and_then(|code| find_target_language(code.trim())) {
+                    Some(lang) => config.translate.target_language = lang.code.to_string(),
+                    None => notes.push(format!(
+                        "translate.target_language 값은 {} 중 하나여야 하므로 기본값(\"{}\")으로 복구했습니다.",
+                        TARGET_LANGUAGES.map(|lang| lang.code).join(", "),
+                        defaults.translate.target_language
+                    )),
+                }
+            }
+            if let Some(value) = translate.get("style") {
+                let name = value.as_str().map(str::trim);
+                match TranslateStyle::ALL
+                    .into_iter()
+                    .find(|style| Some(style.as_str()) == name)
+                {
+                    Some(style) => config.translate.style = style,
+                    None => notes.push(format!(
+                        "translate.style 값은 {} 중 하나여야 하므로 기본값(\"{}\")으로 복구했습니다.",
+                        TranslateStyle::ALL.map(TranslateStyle::as_str).join(", "),
+                        defaults.translate.style.as_str()
+                    )),
+                }
+            }
+            if let Some(value) = translate.get("max_line_chars") {
+                match extract_u32(Some(value)) {
+                    Some(v)
+                        if v == 0
+                            || (TRANSLATE_MAX_LINE_CHARS_MIN..=TRANSLATE_MAX_LINE_CHARS_MAX)
+                                .contains(&v) =>
+                    {
+                        config.translate.max_line_chars = v;
+                    }
+                    _ => notes.push(format!(
+                        "translate.max_line_chars 값은 0(제한 없음) 또는 {}..={}이어야 하므로 기본값({})으로 복구했습니다.",
+                        TRANSLATE_MAX_LINE_CHARS_MIN,
+                        TRANSLATE_MAX_LINE_CHARS_MAX,
+                        defaults.translate.max_line_chars
+                    )),
+                }
+            }
+        }
+    }
+
     if let Some(runtime_val) = root.get("runtime") {
         if let Some(runtime) = runtime_val.as_table() {
             if let Some(url_val) = runtime.get("manifest_url") {
@@ -611,6 +699,16 @@ pub fn update_stt_config(
     let mut loaded = load_or_init_config(path)?;
     loaded.config.vad = merge_changes(&loaded.config.vad, vad)?;
     loaded.config.whisper = merge_changes(&loaded.config.whisper, whisper)?;
+    save_loaded_config(path, loaded)
+}
+
+/// 번역 탭에서 바꾼 항목만 저장한다.
+pub fn update_translate_config(
+    path: &Path,
+    translate: Map<String, serde_json::Value>,
+) -> Result<ConfigLoadResult, ConfigError> {
+    let mut loaded = load_or_init_config(path)?;
+    loaded.config.translate = merge_changes(&loaded.config.translate, translate)?;
     save_loaded_config(path, loaded)
 }
 
@@ -709,6 +807,16 @@ logprob_threshold = {logprob_threshold}
 # 이전 문맥 사용 여부 (false면 구간마다 독립적으로 인식)
 use_previous_context = {use_previous_context}
 
+[translate]
+# 사용할 번역 모델 ID (번역 탭에서 선택 가능)
+model = "{translate_model}"
+# 번역 대상 언어: {target_languages}
+target_language = "{target_language}"
+# 번역 스타일: {styles}
+style = "{style}"
+# 한 줄 권장 최대 글자 수 (0 = 제한 없음, 10 ~ 60)
+max_line_chars = {max_line_chars}
+
 [runtime]
 # 원격 자산 카탈로그(manifest.json) URL 오버라이드 (비워두면 내장 카탈로그 사용)
 manifest_url = "{manifest_url}"
@@ -737,6 +845,12 @@ gpu = "{gpu}"
         entropy_threshold = config.whisper.entropy_threshold,
         logprob_threshold = config.whisper.logprob_threshold,
         use_previous_context = config.whisper.use_previous_context,
+        translate_model = config.translate.model,
+        target_languages = TARGET_LANGUAGES.map(|lang| lang.code).join(" | "),
+        target_language = config.translate.target_language,
+        styles = TranslateStyle::ALL.map(TranslateStyle::as_str).join(" | "),
+        style = config.translate.style.as_str(),
+        max_line_chars = config.translate.max_line_chars,
         manifest_url = config
             .runtime
             .manifest_url
@@ -924,6 +1038,12 @@ entropy_threshold = 2.6
             config.whisper.language = "ko".to_string();
             config.whisper.logprob_threshold = -0.5;
             config.whisper.use_previous_context = false;
+            config.translate = TranslateConfig {
+                model: "llm-qwen3.5-4b-q4_k_m".to_string(),
+                target_language: "zh-Hant".to_string(),
+                style: TranslateStyle::Literal,
+                max_line_chars: 42,
+            };
         })
         .expect("save config");
         let loaded = load_or_init_config(&path).expect("reload config");
@@ -955,6 +1075,15 @@ entropy_threshold = 2.6
             updated.config
         );
 
+        let updated = update_translate_config(
+            &path,
+            changes(serde_json::json!({ "style": "formal" })),
+        )
+        .expect("update translate");
+        assert_eq!(updated.config.translate.style, TranslateStyle::Formal);
+        assert_eq!(updated.config.translate.target_language, "zh-Hant");
+        assert_eq!(updated.config.whisper.language, "ja");
+
         // 허용 범위를 벗어난 값은 저장하지 않는다.
         let before = fs::read(&path).expect("read config");
         for vad in [
@@ -971,6 +1100,8 @@ entropy_threshold = 2.6
             |config| config.whisper.logprob_threshold = 0.1,
             |config| config.whisper.language = "xx".to_string(),
             |config| config.whisper.model = "../model".to_string(),
+            |config| config.translate.target_language = "xx".to_string(),
+            |config| config.translate.max_line_chars = 5,
         ] {
             assert!(matches!(
                 update_config(&path, change),
@@ -1004,8 +1135,16 @@ entropy_threshold = 2.6
                 "whisper.use_previous_context",
             ),
             ("[runtime]\nbackend = \"metal\"", "runtime.backend"),
+            ("[translate]\nmodel = \"a/b\"\n[runtime]", "translate.model"),
+            ("[translate]\ntarget_language = \"zh\"\n[runtime]", "translate.target_language"),
+            ("[translate]\nstyle = \"casual\"\n[runtime]", "translate.style"),
+            ("[translate]\nmax_line_chars = 61\n[runtime]", "translate.max_line_chars"),
         ] {
-            let section = invalid.lines().next().expect("section");
+            let section = if invalid.starts_with("[translate]") {
+                "[runtime]"
+            } else {
+                invalid.lines().next().expect("section")
+            };
             let raw = include_str!("../tests/fixtures/config-v1.1.0.toml")
                 .replace("\r\n", "\n")
                 .replacen(section, invalid, 1);

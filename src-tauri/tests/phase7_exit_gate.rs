@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use tempfile::TempDir;
+use videotool_lib::config::update_config;
 use videotool_lib::db::Database;
 use videotool_lib::jobs::{JobError, JobEventSink, JobKind, JobRunner, JobSnapshot, JobStatus};
 use videotool_lib::paths::AppPaths;
@@ -17,7 +18,7 @@ use videotool_lib::runtime::inventory::{upsert_installed_asset, InstalledAsset};
 use videotool_lib::runtime::manifest::{AssetKind, RuntimeComponent, DEFAULT_LLM_MODEL_ID};
 use videotool_lib::runtime::RuntimeManager;
 use videotool_lib::subtitle::{export_srt_file, import_srt_file, SubtitleSegment};
-use videotool_lib::translate::chunker::verify_translation_alignment;
+use videotool_lib::translate::chunker::{verify_translation_alignment, TranslateStyle};
 use videotool_lib::translate::{
     run_translate_pipeline, TranslateError, TranslateInputSource, TranslateRunResult,
 };
@@ -92,6 +93,10 @@ const server = http.createServer((req, res) => {
           res.writeHead(400, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: "json_schema response_format required" }));
           return;
+        }
+
+        if (cfg.requestLog) {
+          fs.appendFileSync(cfg.requestLog, JSON.stringify({ model: getArg("-m"), messages: body.messages }) + "\n", "utf8");
         }
 
         const userPayload = JSON.parse(body.messages[1].content);
@@ -200,7 +205,11 @@ fn install_mock_llama_runtime(
 }
 
 fn install_mock_llm_model(paths: &AppPaths, db: &Database) -> PathBuf {
-    let dir = paths.models_dir.join("llm").join(DEFAULT_LLM_MODEL_ID);
+    install_mock_llm_model_as(paths, db, DEFAULT_LLM_MODEL_ID)
+}
+
+fn install_mock_llm_model_as(paths: &AppPaths, db: &Database, asset_id: &str) -> PathBuf {
+    let dir = paths.models_dir.join("llm").join(asset_id);
     fs::create_dir_all(&dir).expect("create model dir");
     let model_path = dir.join("Qwen3.5-9B-Q4_K_M.gguf");
     fs::write(&model_path, b"GGUF-MOCK").expect("write model");
@@ -208,7 +217,7 @@ fn install_mock_llm_model(paths: &AppPaths, db: &Database) -> PathBuf {
     upsert_installed_asset(
         db,
         &InstalledAsset {
-            asset_id: DEFAULT_LLM_MODEL_ID.to_string(),
+            asset_id: asset_id.to_string(),
             kind: AssetKind::Model,
             component: RuntimeComponent::LlmModel,
             backend: None,
@@ -354,6 +363,7 @@ async fn exit_gate_external_srt_and_stt_subtitles_translate_with_alignment_and_s
                     &db_c,
                     &rt_c,
                     segs_c,
+                    None,
                     TranslateInputSource::ExternalFile,
                     src_path_c,
                     None,
@@ -382,9 +392,9 @@ async fn exit_gate_external_srt_and_stt_subtitles_translate_with_alignment_and_s
     let after_sha = sha256_hex(&fs::read(&input_srt_path).expect("re-read original srt"));
     assert_eq!(original_sha, after_sha);
 
-    // PRESET-02 (SRT, UTF-8 without BOM) 내보내기 및 재불러오기 무손실 검증
+    // SRT(UTF-8, BOM 없음) 내보내기 및 재불러오기 무손실 검증
     let out_srt = temp.path().join("external_input_ko.srt");
-    let exported = export_srt_file(&out_srt, &ext_res.segments).expect("export translated srt");
+    let exported = export_srt_file(&out_srt, &ext_res.segments, false).expect("export translated srt");
     assert_eq!(exported.encoding, "utf-8");
     assert!(!fs::read(&out_srt).expect("read out").starts_with(&[0xEF, 0xBB, 0xBF]));
     let reimported = import_srt_file(&out_srt).expect("reimport out");
@@ -428,6 +438,7 @@ async fn exit_gate_external_srt_and_stt_subtitles_translate_with_alignment_and_s
                     &db_c2,
                     &rt_c2,
                     stt_segs_c,
+                    None,
                     TranslateInputSource::SttSubtitles,
                     Some("C:\\videos\\sample.mp4".to_string()),
                     None,
@@ -502,6 +513,7 @@ async fn exit_gate_split_retry_recovers_malformed_and_missing_segment_responses(
                     &db_c,
                     &rt_c,
                     orig_c,
+                    None,
                     TranslateInputSource::ExternalFile,
                     None,
                     None,
@@ -571,6 +583,7 @@ async fn exit_gate_cancel_terminates_llama_server_process_immediately() {
                     &db_c,
                     &rt_c,
                     segments,
+                    None,
                     TranslateInputSource::ExternalFile,
                     None,
                     None,
@@ -669,6 +682,7 @@ async fn exit_gate_gpu_oom_automatically_falls_back_to_cpu_backend() {
                     &db_c,
                     &rt_c,
                     segs_c,
+                    None,
                     TranslateInputSource::ExternalFile,
                     None,
                     None,
@@ -744,6 +758,7 @@ async fn real_e2e_llama_server_qwen35_subtitle_translation() {
                     &db_c,
                     &rt_c,
                     segs_c,
+                    None,
                     TranslateInputSource::ExternalFile,
                     None,
                     None,
@@ -766,4 +781,99 @@ async fn real_e2e_llama_server_qwen35_subtitle_translation() {
         "[real E2E] backend={:?}, fallback={}, retries={}, segments={:?}",
         res.used_backend, res.fell_back_to_cpu, res.split_retry_count, res.segments
     );
+}
+
+/// Phase 11: 선택한 모델·대상 언어·스타일·글자 수·범위가 실제 추론 요청에 반영된다.
+#[tokio::test]
+async fn phase11_selected_options_and_range_reach_the_inference_request() {
+    let temp = TempDir::new().expect("temp dir");
+    let paths = AppPaths::from_root(temp.path().join("videotool"));
+    paths.ensure_dirs().expect("ensure dirs");
+    let db = Arc::new(Database::initialize(&paths.db_file).expect("init db"));
+    let runtime = Arc::new(cpu_only_runtime());
+    let runner = JobRunner::new(paths.cache_dir.clone());
+
+    let request_log = temp.path().join("requests.jsonl");
+    install_mock_llm_model(&paths, &db);
+    let selected_model = install_mock_llm_model_as(&paths, &db, "llm-qwen3.5-4b-q4_k_m");
+    install_mock_llama_runtime(
+        &paths,
+        &db,
+        BackendKind::Cpu,
+        serde_json::json!({ "requestLog": request_log.to_string_lossy() }),
+    );
+    update_config(&paths.config_file, |config| {
+        config.translate.model = "llm-qwen3.5-4b-q4_k_m".to_string();
+        config.translate.target_language = "ja".to_string();
+        config.translate.style = TranslateStyle::Formal;
+        config.translate.max_line_chars = 13;
+    })
+    .expect("save options");
+
+    let segments: Vec<SubtitleSegment> = (1..=6)
+        .map(|i| SubtitleSegment {
+            id: format!("s{i}"),
+            start_ms: i * 1_000,
+            end_ms: i * 1_000 + 900,
+            text: format!("Line {i}"),
+        })
+        .collect();
+
+    let slot: Arc<Mutex<Option<TranslateRunResult>>> = Arc::new(Mutex::new(None));
+    let (paths_c, db_c, slot_c, segments_c) =
+        (paths.clone(), db.clone(), slot.clone(), segments.clone());
+    let snapshot = runner
+        .start_job("범위 재번역", JobKind::AiInference, Arc::new(NoopSink), move |ctx| {
+            Box::pin(async move {
+                let result = run_translate_pipeline(
+                    &paths_c,
+                    &db_c,
+                    &runtime,
+                    segments_c,
+                    Some(2..4),
+                    TranslateInputSource::SttSubtitles,
+                    None,
+                    None,
+                    &ctx,
+                    |_| {},
+                )
+                .await
+                .map_err(|err| JobError::Execution(err.to_string()))?;
+                *slot_c.lock().expect("slot") = Some(result);
+                Ok(())
+            })
+        })
+        .expect("start job")
+        .join_handle
+        .await
+        .expect("join");
+    assert_eq!(snapshot.status, JobStatus::Completed, "{snapshot:?}");
+
+    let result = slot.lock().expect("slot").clone().expect("result");
+    assert_eq!(result.model_id, "llm-qwen3.5-4b-q4_k_m");
+    assert_eq!(result.target_language, "ja");
+    assert_eq!(result.original_count, 2);
+    verify_translation_alignment(&segments[2..4], &result.segments).expect("range only");
+
+    let raw = fs::read_to_string(&request_log).expect("request log");
+    let requests: Vec<serde_json::Value> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("request json"))
+        .collect();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["model"], selected_model.to_string_lossy().as_ref());
+    let system = requests[0]["messages"][0]["content"].as_str().expect("system");
+    assert!(system.contains("into natural Japanese suitable"));
+    assert!(system.contains("within about 13 characters"));
+    assert!(system.ends_with(
+        "Style: formal and polite. Use complete sentences and a consistent formal register. Avoid slang."
+    ));
+    let user: serde_json::Value =
+        serde_json::from_str(requests[0]["messages"][1]["content"].as_str().expect("user"))
+            .expect("user json");
+    assert_eq!(user["target_language"], "Japanese");
+    assert_eq!(user["items"].as_array().expect("items").len(), 2);
+    assert_eq!(user["items"][0]["text"], "Line 3");
+    assert_eq!(user["context_before"][0]["text"], "Line 1");
+    assert_eq!(user["context_after"][1]["text"], "Line 6");
 }

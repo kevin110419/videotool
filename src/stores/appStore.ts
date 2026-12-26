@@ -5,6 +5,7 @@ import {
   isTauriRuntime,
   reloadAppConfig,
   saveSttSettings,
+  saveTranslateSettings,
 } from "../services/ipc";
 import type { AppBootstrap, AppConfig, WorkspaceId } from "../types/ipc";
 
@@ -21,6 +22,9 @@ export interface AppStoreState {
   saveSttSettings: (
     vad: Partial<AppConfig["vad"]>,
     whisper: Partial<AppConfig["whisper"]>,
+  ) => Promise<void>;
+  saveTranslateSettings: (
+    translate: Partial<AppConfig["translate"]>,
   ) => Promise<void>;
 }
 
@@ -98,6 +102,12 @@ export const useAppStore = create<AppStoreState>()(
       saveSttSettings: (vad, whisper) =>
         updateBootstrap(
           () => saveSttSettings(vad, whisper),
+          "설정을 저장하지 못했습니다.",
+        ),
+
+      saveTranslateSettings: (translate) =>
+        updateBootstrap(
+          () => saveTranslateSettings(translate),
           "설정을 저장하지 못했습니다.",
         ),
     };

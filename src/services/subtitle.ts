@@ -1,6 +1,7 @@
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { invokeIpc, isTauriRuntime } from "./ipc";
 import type {
+  SubtitleContent,
   SubtitleDocument,
   SubtitleExportResult,
   SubtitleSegment,
@@ -22,13 +23,20 @@ export function extractFileName(filePath: string): string {
 export function suggestSubtitleExportFileName(
   sourcePath: string | null,
   activeMediaFileName: string | null,
-  translated: boolean,
+  content: SubtitleContent,
+  translationLanguage: string | null,
 ): string {
   const fileName = sourcePath ? extractFileName(sourcePath) : activeMediaFileName;
   if (!fileName) {
     return "subtitles.srt";
   }
-  const suffix = translated ? "_ko" : isSubtitleFilePath(fileName) ? "_edited" : "";
+  // 언어를 기록하지 않은 이전 버전의 번역문은 항상 한국어이다.
+  const language = `_${translationLanguage ?? "ko"}`;
+  const suffix = {
+    original: isSubtitleFilePath(fileName) ? "_edited" : "",
+    translation: language,
+    both: `${language}_dual`,
+  }[content];
   return `${splitFileNameExtension(fileName).stem}${suffix}.srt`;
 }
 
@@ -63,7 +71,7 @@ export async function pickSubtitleSaveFile(
   }
 
   const selected = await save({
-    title: "자막 파일 저장 (SRT · UTF-8)",
+    title: "자막 파일 저장 (SRT)",
     defaultPath,
     filters: [
       {
@@ -83,9 +91,11 @@ export function importSubtitleFile(path: string): Promise<SubtitleDocument> {
 export function exportSubtitleFile(
   path: string,
   segments: SubtitleSegment[],
+  utf8Bom: boolean,
 ): Promise<SubtitleExportResult> {
   return invokeIpc<SubtitleExportResult>("export_subtitle_file", {
     path,
     segments,
+    utf8Bom,
   });
 }

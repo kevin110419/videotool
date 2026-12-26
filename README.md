@@ -34,7 +34,9 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
   - 컷 편집과 자막 편집(STT·번역에 의한 자막 교체 포함)의 실행 취소·다시 실행 최대 100단계 (`Ctrl+Z`, `Ctrl+Y`)
 - **자막 편집 및 SRT 입출력**
   - 외부 SRT(`.srt`) 파일 불러오기, 세그먼트 텍스트·시작/종료 타임코드 직접 수정
-  - UTF-8(BOM 없음) 규격 SRT 파일 내보내기
+  - 자막 추가·분할·병합·삭제, 찾기/바꾸기, `Shift`를 누른 채 자막 번호를 눌러 여러 자막 선택
+  - 원문·번역문 나란히 편집, 미리보기 자막 표시 전환(원문 / 번역문 / 동시)
+  - SRT 파일 내보내기: 내용(원문 / 번역문 / 번역문을 위에 둔 이중 자막)과 인코딩(UTF-8 BOM 기본값 / UTF-8) 선택
 
 ---
 
@@ -60,9 +62,12 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
 
 - **독립 번역 파이프라인**
   - 편집·STT 단계 없이 외부 SRT 파일 단독 입력 또는 STT 생성 자막 입력으로 번역 실행(자막 편집기에서 수정한 내용 반영)
+  - 번역 후에도 원문 유지, 선택한 자막만 다시 번역(범위 밖의 번역문은 변경하지 않음)
   - `llama.cpp`(`llama-server`)를 `127.0.0.1` 동적 포트 및 일회성 세션 토큰으로 격리 기동하고 작업 종료·취소 즉시 프로세스 종료 및 VRAM 회수
+- **번역 설정**
+  - 모델 선택: `Qwen3.5-9B`(`Q4_K_M`, 기본값), `Qwen3.5-4B`(`Q4_K_M`), `Gemma 4 E4B QAT`(`Q4_0`), `Gemma 4 12B QAT`(`Q4_0`)
+  - 대상 언어 14개(기본값 한국어), 번역 스타일(구어체/방송 자막체 기본값, 격식체, 직역 중심), 한 줄 권장 글자 수(제한 없음 기본값, 10~60자) 선택
 - **문맥 유지 청킹 및 타임스탬프 정합성 보장**
-  - 기본 모델 `Qwen3.5-9B` (`Q4_K_M` 양자화, `Qwen3.5-9B-Q4_K_M.gguf`), 기본 대상 언어 한국어(`ko`) 적용
   - Sliding Window 청킹(`chunk_size=20`, `context_before=3`, `context_after=2`, `n_ctx=8192`, `temperature=0.2`, `enable_thinking=false`)
   - JSON Schema 제약 디코딩, 세그먼트 ID·개수·타임스탬프 100% 보존 검증 및 실패 청크 자동 이분 분할 재시도
 
@@ -139,4 +144,4 @@ Linux 설치 파일(`.deb`, `AppImage`)은 `main`에 앱 소스 변경이 푸시
 
 - 본 애플리케이션은 설치 패키지에 FFmpeg·FFprobe를 포함하지 않으며, 미디어 기능 최초 실행 시 `BtbN/FFmpeg-Builds` 외부 독립 실행 바이너리를 온디맨드로 내려받아 호출합니다.
 - Windows 설치 패키지에는 직접 빌드한 `whisper.cpp`(MIT 라이선스) Vulkan 실행 파일과 실행에 필요한 Microsoft Visual C++ 런타임 DLL이 포함됩니다.
-- 외부 바이너리(`FFmpeg`, `whisper.cpp`, `llama.cpp`, `ONNX Runtime`) 및 AI 모델(`Whisper`, `Silero VAD`, `Qwen3.5`)은 각 업스트림 프로젝트의 라이선스 조건을 따릅니다.
+- 외부 바이너리(`FFmpeg`, `whisper.cpp`, `llama.cpp`, `ONNX Runtime`) 및 AI 모델(`Whisper`, `Silero VAD`, `Qwen3.5`, `Gemma 4`)은 각 업스트림 프로젝트의 라이선스 조건을 따릅니다.
