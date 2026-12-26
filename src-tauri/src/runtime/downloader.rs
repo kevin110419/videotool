@@ -263,7 +263,7 @@ pub async fn install_manifest_asset(
         }
     }
 
-    atomic_replace_dir(&staging_dir, &final_dir)?;
+    atomic_replace_dir(paths, &staging_dir, &final_dir)?;
 
     for part in &parts {
         let _ = fs::remove_file(part);
@@ -674,15 +674,15 @@ fn create_symlink(_target: &Path, _link: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn atomic_replace_dir(staging_dir: &Path, final_dir: &Path) -> Result<(), RuntimeError> {
-    let backup_dir = final_dir.with_file_name(format!(
-        ".backup-{}-{}",
-        final_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("asset"),
-        Uuid::new_v4()
-    ));
+fn atomic_replace_dir(
+    paths: &AppPaths,
+    staging_dir: &Path,
+    final_dir: &Path,
+) -> Result<(), RuntimeError> {
+    let backup_dir = paths.new_trash_path().map_err(|source| RuntimeError::Io {
+        path: paths.cache_dir.clone(),
+        source,
+    })?;
 
     let had_existing = final_dir.exists();
     if had_existing {

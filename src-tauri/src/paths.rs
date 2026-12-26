@@ -92,6 +92,13 @@ impl AppPaths {
         Ok(())
     }
 
+    /// 지울 폴더를 옮겨 둘 경로. 사용 중인 파일(실행에 쓴 DLL 등)이 있어 바로 지우지 못해도 다음에 앱을 시작할 때 비워진다.
+    pub fn new_trash_path(&self) -> io::Result<PathBuf> {
+        let jobs_dir = self.cache_dir.join("jobs");
+        fs::create_dir_all(&jobs_dir)?;
+        Ok(jobs_dir.join(format!("trash-{}", Uuid::new_v4())))
+    }
+
     /// 다른 창이 없으면 이전 실행에서 남은 미리보기 변환 파일과 작업 임시 폴더를 비운다.
     /// 반환한 파일은 앱이 실행되는 동안 쥐고 있어야 한다. 그동안 새로 켠 창은 캐시를 비우지 않는다.
     pub fn lock_and_clear_cache(&self) -> Option<File> {

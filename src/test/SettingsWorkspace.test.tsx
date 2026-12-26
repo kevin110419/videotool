@@ -116,7 +116,11 @@ describe("SettingsWorkspace", () => {
           case "get_asset_overview":
             return Promise.resolve({ ok: true, data: OVERVIEW });
           case "save_stt_settings":
-            config = { ...config, ...args };
+            config = {
+              ...config,
+              vad: { ...config.vad, ...(args?.vad as object) },
+              whisper: { ...config.whisper, ...(args?.whisper as object) },
+            };
             return Promise.resolve({ ok: true, data: bootstrap() });
           case "delete_asset":
             return Promise.resolve({
@@ -165,8 +169,8 @@ describe("SettingsWorkspace", () => {
 
     await user.selectOptions(model, "small");
     expect(lastArgs("save_stt_settings")).toEqual({
-      vad: { ...DEFAULT_CONFIG.vad, threshold: 0.7 },
-      whisper: { ...DEFAULT_CONFIG.whisper, model: "small" },
+      vad: {},
+      whisper: { model: "small" },
     });
     expect(beam).toHaveValue(8);
     expect(
@@ -175,8 +179,10 @@ describe("SettingsWorkspace", () => {
 
     await user.selectOptions(screen.getByLabelText("원본 언어"), "ko");
     await user.click(screen.getByRole("button", { name: "파라미터 저장" }));
-    expect(lastArgs("save_stt_settings")).toMatchObject({
-      whisper: { model: "small", language: "ko", beamSize: 8 },
+    // 화면에 표시된 이전 값이 직접 편집한 설정 파일을 덮어쓰지 않도록 바꾼 항목만 보낸다.
+    expect(lastArgs("save_stt_settings")).toEqual({
+      vad: {},
+      whisper: { beamSize: 8 },
     });
 
     await user.click(screen.getByRole("button", { name: "지금 다운로드" }));
@@ -197,13 +203,17 @@ describe("SettingsWorkspace", () => {
     await user.click(save);
     expect(lastArgs("save_stt_settings")).toBeUndefined();
 
+    // VAD를 꺼도 잘못된 입력을 검사한다.
+    await user.click(screen.getByRole("checkbox", { name: /VAD 사용/ }));
+    await user.click(save);
+    expect(lastArgs("save_stt_settings")).toBeUndefined();
+
     await user.click(screen.getByRole("button", { name: "기본값 입력" }));
     await user.click(screen.getByRole("checkbox", { name: /VAD 사용/ }));
-    expect(threshold).toBeDisabled();
     await user.click(save);
     expect(lastArgs("save_stt_settings")).toEqual({
-      vad: { ...DEFAULT_CONFIG.vad, enabled: false },
-      whisper: DEFAULT_CONFIG.whisper,
+      vad: { enabled: false, threshold: 0.5 },
+      whisper: {},
     });
   });
 

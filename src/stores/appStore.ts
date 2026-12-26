@@ -19,8 +19,8 @@ export interface AppStoreState {
   loadBootstrap: () => Promise<void>;
   reloadConfig: () => Promise<void>;
   saveSttSettings: (
-    vad: AppConfig["vad"],
-    whisper: AppConfig["whisper"],
+    vad: Partial<AppConfig["vad"]>,
+    whisper: Partial<AppConfig["whisper"]>,
   ) => Promise<void>;
 }
 

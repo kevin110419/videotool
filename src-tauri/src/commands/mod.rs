@@ -7,9 +7,10 @@ pub mod stt;
 pub mod subtitle;
 pub mod translate;
 
-use crate::config::{load_or_init_config, update_config, AppConfig, VadConfig, WhisperConfig};
+use crate::config::{load_or_init_config, update_stt_config, AppConfig};
 use crate::AppState;
 use serde::Serialize;
+use serde_json::{Map, Value};
 use tauri::State;
 
 pub const APP_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
@@ -116,17 +117,14 @@ pub fn reload_config(state: State<'_, AppState>) -> IpcResponse<AppBootstrap> {
     get_app_bootstrap(state)
 }
 
-/// 설정 화면의 VAD·Whisper 값을 config.toml에 저장한다. 다음 STT 실행부터 적용된다.
+/// 설정 화면에서 바꾼 VAD·Whisper 항목을 config.toml에 저장한다. 다음 STT 실행부터 적용된다.
 #[tauri::command]
 pub fn save_stt_settings(
-    vad: VadConfig,
-    whisper: WhisperConfig,
+    vad: Map<String, Value>,
+    whisper: Map<String, Value>,
     state: State<'_, AppState>,
 ) -> IpcResponse<AppBootstrap> {
-    match update_config(&state.paths.config_file, |config| {
-        config.vad = vad;
-        config.whisper = whisper;
-    }) {
+    match update_stt_config(&state.paths.config_file, vad, whisper) {
         Ok(saved) => {
             *state.config.lock().expect("config mutex poisoned") = saved;
             get_app_bootstrap(state)

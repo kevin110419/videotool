@@ -461,6 +461,60 @@ async fn deleting_an_asset_removes_files_and_record_but_never_during_a_job() {
     assert_eq!(fixture.partial_bytes(), 0);
 }
 
+/// VAD를 실행한 뒤에는 앱이 ONNX Runtime DLL을 계속 사용한다.
+#[cfg(windows)]
+#[tokio::test]
+async fn assets_whose_dll_is_in_use_can_be_updated_and_deleted_without_leftovers() {
+    let fixture = Fixture::new();
+    let body = sample_body();
+    let server = spawn_range_server(body.clone(), true).await;
+    let source = write_manifest(
+        &fixture,
+        vec![model_asset(
+            "model-a",
+            RuntimeComponent::WhisperModel,
+            &server.url,
+            &body,
+        )],
+    );
+    let jobs_dir = fixture.paths.cache_dir.join("jobs");
+    let count = |dir: &Path| fs::read_dir(dir).expect("read dir").count();
+
+    let snapshot = fixture.install(&source, "model-a").await.expect("join");
+    assert_eq!(snapshot.status, JobStatus::Completed, "{snapshot:?}");
+    let installed = get_installed_asset(&fixture.db, "model-a")
+        .expect("db")
+        .expect("installed");
+    let dir = PathBuf::from(&installed.install_dir);
+    let parent = dir.parent().expect("parent").to_path_buf();
+
+    // Windows는 경로가 같은 DLL을 다시 읽지 않으므로 이름을 다르게 한다.
+    let load_dll = |name: &str| {
+        let dll = dir.join(name);
+        let bundled = "resources/whisper-vulkan-windows-x64/vcomp140.dll";
+        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(bundled), &dll).expect("copy dll");
+        unsafe { libloading::Library::new(&dll) }.expect("load dll")
+    };
+
+    let before_update = load_dll("before-update.dll");
+    let snapshot = fixture.install(&source, "model-a").await.expect("join");
+    assert_eq!(snapshot.status, JobStatus::Completed, "{snapshot:?}");
+    assert_eq!(count(&parent), 1);
+
+    let before_delete = load_dll("before-delete.dll");
+    delete_asset(&fixture.paths, &fixture.db, "model-a").expect("delete");
+    assert!(get_installed_asset(&fixture.db, "model-a")
+        .expect("db")
+        .is_none());
+    assert_eq!(count(&parent), 0);
+    assert_eq!(count(&jobs_dir), 2);
+
+    // 앱을 다시 시작하면 남은 파일을 비운다.
+    drop((before_update, before_delete));
+    let _lock = fixture.paths.lock_and_clear_cache().expect("cache lock");
+    assert!(!jobs_dir.exists());
+}
+
 /// v1.1.0이 설치한 자산의 ID와 SHA-256
 const V1_1_0_ASSETS: [(&str, RuntimeComponent, Option<BackendKind>, &str); 5] = [
     (
