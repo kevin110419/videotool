@@ -1,9 +1,11 @@
 import * as Tabs from "@radix-ui/react-tabs";
 import { useEffect, useState } from "react";
+import { subscribeMediaUpdated } from "../services/media";
 import { subscribeCloseRequested } from "../services/project";
 import { subscribeSttCompleted } from "../services/stt";
 import { subscribeTranslateCompleted } from "../services/translate";
 import { useAppStore, type TabId } from "../stores/appStore";
+import { useMediaStore } from "../stores/mediaStore";
 import { useProjectStore } from "../stores/projectStore";
 import { useSttStore } from "../stores/sttStore";
 import { useTranslateStore } from "../stores/translateStore";
@@ -98,8 +100,21 @@ export function WorkspaceShell() {
 
   useEffect(() => {
     let active = true;
+    let unlistenMedia: (() => void) | undefined;
     let unlistenStt: (() => void) | undefined;
     let unlistenTranslate: (() => void) | undefined;
+
+    void subscribeMediaUpdated((metadata) => {
+      if (active) {
+        useMediaStore.getState().applyMediaUpdate(metadata);
+      }
+    }).then((fn) => {
+      if (active) {
+        unlistenMedia = fn;
+      } else {
+        fn();
+      }
+    });
 
     void subscribeSttCompleted((result) => {
       if (active) {
@@ -127,6 +142,7 @@ export function WorkspaceShell() {
 
     return () => {
       active = false;
+      unlistenMedia?.();
       unlistenStt?.();
       unlistenTranslate?.();
     };

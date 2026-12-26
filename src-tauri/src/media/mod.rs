@@ -161,7 +161,8 @@ impl MediaRegistry {
 
                 if proxy_valid {
                     metadata.playback_strategy = PlaybackStrategy::ProxyReady;
-                    metadata.stream_key = proxy_stream_key(&existing_id);
+                    metadata.proxy_plan = existing.metadata.proxy_plan;
+                    metadata.stream_key = existing.metadata.stream_key.clone();
                     metadata.playback_notice = existing.metadata.playback_notice.clone();
                 } else {
                     existing.proxy_path = None;
@@ -244,7 +245,8 @@ impl MediaRegistry {
         entry.metadata.playback_strategy = PlaybackStrategy::ProxyReady;
         entry.metadata.proxy_plan = plan;
         entry.metadata.playback_notice = Some(notice);
-        entry.metadata.stream_key = proxy_stream_key(id);
+        // WebView가 이전 변환 파일의 캐시를 재생하지 않도록 변환 방식마다 주소를 다르게 한다.
+        entry.metadata.stream_key = format!("proxy-{}-{id}", plan.cache_tag());
         Some(entry.metadata.clone())
     }
 
@@ -257,7 +259,8 @@ impl MediaRegistry {
 
     pub fn resolve_stream_path(&self, stream_key: &str) -> Option<PathBuf> {
         let guard = self.inner.read().expect("media registry poisoned");
-        if let Some(id) = stream_key.strip_prefix("proxy-") {
+        if let Some(key) = stream_key.strip_prefix("proxy-") {
+            let (_, id) = key.split_once('-')?;
             guard.get(id).and_then(|entry| entry.proxy_path.clone())
         } else if let Some(id) = stream_key.strip_prefix("thumbs-") {
             guard.get(id).and_then(|entry| entry.thumbnails_path.clone())
@@ -267,10 +270,6 @@ impl MediaRegistry {
                 .map(|entry| entry.source_path.clone())
         }
     }
-}
-
-pub fn proxy_stream_key(media_id: &str) -> String {
-    format!("proxy-{media_id}")
 }
 
 pub fn file_modified_epoch_ms(metadata: &std::fs::Metadata) -> u128 {
@@ -427,23 +426,28 @@ mod tests {
             Some(source.clone())
         );
 
-        let updated = registry
-            .set_proxy(
-                &first.id,
-                proxy.clone(),
-                ProxyPlan::TranscodeH264,
-                "프록시 재생 중".to_string(),
-            )
-            .expect("set proxy");
+        let set_proxy = |plan| {
+            registry
+                .set_proxy(&first.id, proxy.clone(), plan, "프록시 재생 중".to_string())
+                .expect("set proxy")
+        };
+        let remuxed = set_proxy(ProxyPlan::RemuxOnly);
+        let updated = set_proxy(ProxyPlan::TranscodeH264);
+        assert_ne!(updated.stream_key, remuxed.stream_key);
         assert_eq!(updated.playback_strategy, PlaybackStrategy::ProxyReady);
         assert_eq!(
             registry.resolve_stream_path(&updated.stream_key),
             Some(proxy.clone())
         );
 
+        let meta = MediaMetadata {
+            proxy_plan: ProxyPlan::RemuxOnly,
+            ..meta
+        };
         let reloaded = registry.register_or_update(source, 1234, meta);
         assert_eq!(reloaded.id, first.id);
         assert_eq!(reloaded.playback_strategy, PlaybackStrategy::ProxyReady);
+        assert_eq!(reloaded.proxy_plan, updated.proxy_plan);
         assert_eq!(reloaded.stream_key, updated.stream_key);
     }
 }

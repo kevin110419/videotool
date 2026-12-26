@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import {
   subscribeExportCompleted,
   subscribeFfmpegReady,
-  subscribeMediaUpdated,
   subscribeWindowFileDrop,
 } from "../services/media";
 import { isSubtitleFilePath } from "../services/subtitle";
@@ -55,7 +54,7 @@ function formatPlaybackBadge(media: MediaMetadata): {
   }
   if (media.playbackStrategy === "needs_proxy") {
     return {
-      label: "인코딩 필요",
+      label: "미리보기 없음",
       className: "border-amber-700/80 bg-amber-950/60 text-amber-200",
     };
   }
@@ -85,7 +84,6 @@ export function EditWorkspace() {
   const loadPaths = useMediaStore((s) => s.loadPaths);
   const selectMedia = useMediaStore((s) => s.selectMedia);
   const removeMedia = useMediaStore((s) => s.removeMedia);
-  const applyMediaUpdate = useMediaStore((s) => s.applyMediaUpdate);
   const requestProxy = useMediaStore((s) => s.requestProxy);
   const clearError = useMediaStore((s) => s.clearError);
   const addClipFromMedia = useTimelineStore((s) => s.addClipFromMedia);
@@ -99,25 +97,12 @@ export function EditWorkspace() {
 
   useEffect(() => {
     let active = true;
-    let unlistenMedia: (() => void) | undefined;
     let unlistenFfmpeg: (() => void) | undefined;
     let unlistenExport: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
 
     void syncMediaItems();
     void syncFfmpegStatus();
-
-    void subscribeMediaUpdated((metadata) => {
-      if (active) {
-        applyMediaUpdate(metadata);
-      }
-    }).then((fn) => {
-      if (active) {
-        unlistenMedia = fn;
-      } else {
-        fn();
-      }
-    });
 
     void subscribeFfmpegReady((status) => {
       if (active) {
@@ -172,13 +157,11 @@ export function EditWorkspace() {
 
     return () => {
       active = false;
-      unlistenMedia?.();
       unlistenFfmpeg?.();
       unlistenExport?.();
       unlistenDrop?.();
     };
   }, [
-    applyMediaUpdate,
     handleExportCompleted,
     handleFfmpegReady,
     loadPaths,
@@ -439,22 +422,19 @@ export function EditWorkspace() {
                   </dd>
                 </div>
 
-                {activeMedia.playbackStrategy !== "proxy_ready" && (
+                {activeMedia.playbackStrategy === "direct" && (
                   <div className="pt-2">
                     <button
                       type="button"
                       disabled={isJobRunning}
                       onClick={() =>
                         void requestProxy(activeMedia.id, {
-                          forceTranscode:
-                            activeMedia.playbackStrategy === "direct",
+                          forceTranscode: true,
                         })
                       }
                       className="min-h-8 w-full rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
                     >
-                      {activeMedia.playbackStrategy === "needs_proxy"
-                        ? "인코딩 변환"
-                        : "H.264 인코딩으로 전환"}
+                      H.264 인코딩으로 전환
                     </button>
                   </div>
                 )}

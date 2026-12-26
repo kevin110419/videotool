@@ -38,14 +38,13 @@ type VideoWithFrameCallback = HTMLVideoElement & {
 
 export function VideoPlayer({ media }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [decodeError, setDecodeError] = useState<string | null>(null);
+  const [playbackFailed, setPlaybackFailed] = useState(false);
 
   const currentTime = useMediaStore((s) => s.currentTime);
   const isPlaying = useMediaStore((s) => s.isPlaying);
   const volume = useMediaStore((s) => s.volume);
   const playbackRate = useMediaStore((s) => s.playbackRate);
   const loopEnabled = useMediaStore((s) => s.loopEnabled);
-  const proxyAttemptStage = useMediaStore((s) => s.proxyAttemptStage);
   const setCurrentTime = useMediaStore((s) => s.setCurrentTime);
   const setIsPlaying = useMediaStore((s) => s.setIsPlaying);
   const changeVolume = useMediaStore((s) => s.changeVolume);
@@ -111,7 +110,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
   const activeMarkOut = media && markMediaId === media.id ? markOutSec : null;
 
   const streamUrl =
-    media && media.playbackStrategy !== "needs_proxy"
+    media && media.playbackStrategy !== "needs_proxy" && !playbackFailed
       ? buildMediaStreamUrl(media.streamKey)
       : "";
 
@@ -142,7 +141,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
   }, [loadStrip, media]);
 
   useEffect(() => {
-    setDecodeError(null);
+    setPlaybackFailed(false);
   }, [media?.id, media?.streamKey]);
 
   useEffect(() => {
@@ -272,11 +271,10 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         setIsPlaying(true);
       } catch (err) {
         setIsPlaying(false);
-        setDecodeError(
-          err instanceof Error
-            ? `재생을 시작하지 못했습니다: ${err.message}`
-            : "재생을 시작하지 못했습니다.",
-        );
+        // 재생 준비 중에 일시정지하거나 다른 영상을 선택한 경우는 실패가 아니다.
+        if (!(err instanceof DOMException && err.name === "AbortError")) {
+          setPlaybackFailed(true);
+        }
       }
     } else {
       video.pause();
@@ -393,30 +391,13 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
   }, [changeVolume, handleStepFrame, handleStepKeyframe, media, togglePlayback]);
 
   const handleVideoError = () => {
-    if (!media) {
-      return;
-    }
     setIsPlaying(false);
-
-    const attempted = proxyAttemptStage[media.id];
-    const shouldForceTranscode = media.playbackStrategy === "proxy_ready";
-
-    if (
-      !isJobRunning &&
-      ((!attempted && media.playbackStrategy === "direct") ||
-        (shouldForceTranscode && attempted !== "transcode"))
-    ) {
-      setDecodeError(
-        "WebView에서 원본 코덱을 직접 디코딩하지 못해 FFmpeg 인코딩 변환으로 자동 전환합니다.",
-      );
-      void requestProxy(media.id, { forceTranscode: shouldForceTranscode });
-      return;
-    }
-
-    setDecodeError(
-      "동영상을 재생하지 못했습니다. H.264 인코딩으로 변환하여 다시 시도해 주세요.",
-    );
+    setPlaybackFailed(true);
   };
+
+  const isProxy = media?.playbackStrategy === "proxy_ready";
+  // H.264로 인코딩한 미리보기도 재생하지 못하면 더 변환할 방법이 없다.
+  const canCreatePreview = !(isProxy && media.proxyPlan === "transcode_h264");
 
   const controlsDisabled = !media || !streamUrl;
   const keyframeStepDisabled = !media?.keyframeTimestampsSec.length;
@@ -458,31 +439,42 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
             className="h-full w-full object-contain"
           />
         ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center">
-            {media?.playbackStrategy === "needs_proxy" ? (
+          <div className="grid h-full w-full grid-rows-[minmax(0,1fr)_auto_minmax(0,1fr)] justify-items-center gap-2 px-3 text-center">
+            {media &&
+            (playbackFailed || media.playbackStrategy === "needs_proxy") ? (
               <>
-                <p className="text-sm font-medium text-zinc-200">
+                <p
+                  role={playbackFailed ? "alert" : undefined}
+                  className="self-end text-sm font-medium text-zinc-200"
+                >
                   {isJobRunning
-                    ? "WebView 호환 인코딩 영상을 준비하는 중입니다..."
-                    : "WebView 직접 재생이 지원되지 않는 코덱/컨테이너입니다."}
+                    ? `실행 중: ${job.name}`
+                    : playbackFailed
+                      ? "동영상을 재생하지 못했습니다."
+                      : "미리보기를 만들지 않아도 편집과 저장을 할 수 있습니다."}
                 </p>
-                {media.playbackNotice && (
-                  <p className="max-w-md text-xs text-zinc-400">
-                    {media.playbackNotice}
-                  </p>
-                )}
-                {!isJobRunning && (
+                {canCreatePreview && (
                   <button
                     type="button"
-                    onClick={() => void requestProxy(media.id)}
-                    className="min-h-8 rounded-md border border-blue-700 bg-blue-950/70 px-3 py-1.5 text-xs font-medium text-blue-100 hover:bg-blue-900/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
+                    disabled={isJobRunning}
+                    onClick={() =>
+                      void requestProxy(media.id, { forceTranscode: isProxy })
+                    }
+                    className="row-start-2 min-h-8 rounded-md border border-blue-700 bg-blue-950/70 px-3 py-1.5 text-xs font-medium text-blue-100 hover:bg-blue-900/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
                   >
-                    인코딩 변환
+                    미리보기 만들기
                   </button>
                 )}
+                {/* 아래쪽에 표시되는 자막과 겹치지 않게 한다. */}
+                {media.playbackStrategy === "needs_proxy" &&
+                  activeSubtitles.length === 0 && (
+                    <p className="row-start-3 max-w-md text-xs text-zinc-400">
+                      {media.playbackNotice}
+                    </p>
+                  )}
               </>
             ) : (
-              <p className="text-sm text-zinc-400">
+              <p className="row-start-2 text-sm text-zinc-400">
                 동영상 파일을 불러오거나 창에 드래그 앤 드롭하면 미리보기가 표시됩니다.
               </p>
             )}
@@ -506,27 +498,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         )}
       </div>
 
-      {decodeError && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-700/80 bg-amber-950/40 px-3 py-2 text-xs text-amber-200"
-        >
-          <span>{decodeError}</span>
-          {media && !isJobRunning && (
-            <button
-              type="button"
-              onClick={() =>
-                void requestProxy(media.id, { forceTranscode: true })
-              }
-              className="min-h-8 shrink-0 rounded border border-amber-600/80 bg-amber-900/60 px-2.5 py-1 text-xs font-medium text-amber-100 hover:bg-amber-800/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400"
-            >
-              H.264 인코딩 재생 시도
-            </button>
-          )}
-        </div>
-      )}
-
-      {media?.playbackStrategy === "proxy_ready" && media.playbackNotice && (
+      {isProxy && !playbackFailed && media.playbackNotice && (
         <p
           role="status"
           aria-live="polite"

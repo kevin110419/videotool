@@ -8,6 +8,7 @@ import { useMediaStore } from "../stores/mediaStore";
 import { useRuntimeStore } from "../stores/runtimeStore";
 import { useSttStore } from "../stores/sttStore";
 import { useSubtitleStore } from "../stores/subtitleStore";
+import type { MediaMetadata } from "../types/media";
 import type { SttRunResult } from "../types/stt";
 
 const invokeMock = vi.fn();
@@ -15,6 +16,8 @@ const listenCallbacks = new Map<string, (event: { payload: unknown }) => void>()
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invokeMock(...args),
+  convertFileSrc: (key: string, protocol = "asset") =>
+    `http://${protocol}.localhost/${key}`,
   Channel: class MockChannel<T> {
     onmessage: ((message: T) => void) | null = null;
   },
@@ -61,7 +64,6 @@ describe("SttWorkspace independent workflow (Phase 6)", () => {
       downloadingFfmpeg: false,
       pendingLoadPaths: [],
       probingKeyframesIds: {},
-      proxyAttemptStage: {},
       error: null,
       failures: [],
     });
@@ -236,5 +238,59 @@ describe("SttWorkspace independent workflow (Phase 6)", () => {
     expect(
       screen.getByRole("button", { name: "자막 저장" }),
     ).toBeEnabled();
+  });
+
+  it("runs STT without a preview and shows the preview created in this workspace", async () => {
+    const user = userEvent.setup();
+    const media: MediaMetadata = {
+      id: "media-ts",
+      path: "C:\\videos\\sample.ts",
+      fileName: "sample.ts",
+      fileSizeBytes: 1000,
+      containerFormat: "mpegts",
+      durationSec: 20,
+      width: 1280,
+      height: 720,
+      fps: 30,
+      fpsRational: "30/1",
+      videoCodec: "h264",
+      hasAudio: false,
+      audioStreams: [],
+      keyframeTimestampsSec: [0],
+      keyframesLoaded: true,
+      playbackStrategy: "needs_proxy",
+      proxyPlan: "remux_only",
+      streamKey: "media-ts",
+    };
+    useMediaStore.setState({ items: [media], activeMediaId: media.id });
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "sample.ts" }));
+    expect(
+      screen.getByRole("button", { name: "STT 자막 생성 실행" }),
+    ).toBeEnabled();
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "prepare_media_proxy",
+      expect.anything(),
+    );
+
+    await user.click(screen.getByRole("button", { name: "미리보기 만들기" }));
+    expect(invokeMock).toHaveBeenCalledWith(
+      "prepare_media_proxy",
+      expect.objectContaining({ mediaId: media.id }),
+    );
+    act(() =>
+      listenCallbacks.get("media://updated")?.({
+        payload: {
+          ...media,
+          playbackStrategy: "proxy_ready",
+          streamKey: "proxy-media-ts",
+        },
+      }),
+    );
+    expect(document.querySelector("video")).toHaveAttribute(
+      "src",
+      "http://media.localhost/proxy-media-ts",
+    );
   });
 });
