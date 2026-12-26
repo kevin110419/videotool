@@ -186,7 +186,6 @@ describe("Phase 3 Cut Editing and Export", () => {
       downloadingFfmpeg: false,
       pendingLoadPaths: [],
       probingKeyframesIds: {},
-      proxyAttemptStage: {},
       error: null,
       failures: [],
     });

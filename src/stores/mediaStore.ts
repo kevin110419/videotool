@@ -41,7 +41,6 @@ export interface MediaStoreState {
   /** 타임라인의 썸네일과 파형. 만들지 못한 영상은 null이다. */
   strips: Record<string, TimelineStrip | null>;
   loadingStripId: string | null;
-  proxyAttemptStage: Record<string, "initial" | "transcode">;
   error: string | null;
   failures: MediaLoadFailure[];
   syncMediaItems: () => Promise<void>;
@@ -85,7 +84,6 @@ export const useMediaStore = create<MediaStoreState>()(
     probingKeyframesIds: {},
     strips: {},
     loadingStripId: null,
-    proxyAttemptStage: {},
     error: null,
     failures: [],
 
@@ -228,7 +226,6 @@ export const useMediaStore = create<MediaStoreState>()(
 
       try {
         const result = await loadMediaFiles(paths);
-        let nextActive: MediaMetadata | null = null;
 
         set((state) => {
           state.loadingFiles = false;
@@ -249,8 +246,7 @@ export const useMediaStore = create<MediaStoreState>()(
           }
 
           if (result.loaded.length > 0) {
-            nextActive = result.loaded[0];
-            state.activeMediaId = nextActive.id;
+            state.activeMediaId = result.loaded[0].id;
             state.currentTime = 0;
             state.isPlaying = false;
           }
@@ -266,15 +262,6 @@ export const useMediaStore = create<MediaStoreState>()(
           if (!item.keyframesLoaded) {
             void get().probeKeyframes(item.id);
           }
-        }
-
-        const active = nextActive as MediaMetadata | null;
-        if (
-          active &&
-          active.playbackStrategy === "needs_proxy" &&
-          useJobStore.getState().job?.status !== "running"
-        ) {
-          void get().requestProxy(active.id);
         }
       } catch (err) {
         if (err instanceof IpcClientError && err.code === "FFMPEG_NOT_FOUND") {
@@ -315,14 +302,6 @@ export const useMediaStore = create<MediaStoreState>()(
       if (!target.keyframesLoaded && !get().probingKeyframesIds[mediaId]) {
         void get().probeKeyframes(mediaId);
       }
-
-      if (
-        target.playbackStrategy === "needs_proxy" &&
-        !get().proxyAttemptStage[mediaId] &&
-        useJobStore.getState().job?.status !== "running"
-      ) {
-        void get().requestProxy(mediaId);
-      }
     },
 
     removeMedia: async (mediaId) => {
@@ -344,7 +323,6 @@ export const useMediaStore = create<MediaStoreState>()(
         state.items = state.items.filter((item) => item.id !== mediaId);
         delete state.probingKeyframesIds[mediaId];
         delete state.strips[mediaId];
-        delete state.proxyAttemptStage[mediaId];
         if (state.activeMediaId === mediaId) {
           state.activeMediaId = state.items[0]?.id ?? null;
           state.currentTime = 0;
@@ -426,10 +404,8 @@ export const useMediaStore = create<MediaStoreState>()(
         return;
       }
 
-      const stage = options?.forceTranscode ? "transcode" : "initial";
       set((state) => {
         state.error = null;
-        state.proxyAttemptStage[mediaId] = stage;
       });
 
       try {
@@ -444,7 +420,7 @@ export const useMediaStore = create<MediaStoreState>()(
           state.error =
             err instanceof Error
               ? err.message
-              : "인코딩 변환을 시작하지 못했습니다.";
+              : "미리보기 만들기를 시작하지 못했습니다.";
         });
       }
     },

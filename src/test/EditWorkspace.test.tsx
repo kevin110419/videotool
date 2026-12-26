@@ -5,12 +5,11 @@ import { EditWorkspace } from "../components/EditWorkspace";
 import { useJobStore } from "../stores/jobStore";
 import { useMediaStore } from "../stores/mediaStore";
 import { useSubtitleStore } from "../stores/subtitleStore";
+import { useTimelineStore } from "../stores/timelineStore";
 import type { FfmpegStatus, MediaMetadata } from "../types/media";
 
 const invokeMock = vi.fn();
 const openDialogMock = vi.fn();
-let mediaUpdatedListener: ((event: { payload: MediaMetadata }) => void) | null =
-  null;
 let ffmpegReadyListener: ((event: { payload: FfmpegStatus }) => void) | null =
   null;
 let dragDropListener:
@@ -32,16 +31,10 @@ vi.mock("@tauri-apps/api/event", () => ({
       eventName: string,
       cb: (event: { payload: unknown }) => void,
     ) => {
-      if (eventName === "media://updated") {
-        mediaUpdatedListener = cb as (event: { payload: MediaMetadata }) => void;
-      }
       if (eventName === "media://ffmpeg-ready") {
         ffmpegReadyListener = cb as (event: { payload: FfmpegStatus }) => void;
       }
       return () => {
-        if (eventName === "media://updated") {
-          mediaUpdatedListener = null;
-        }
         if (eventName === "media://ffmpeg-ready") {
           ffmpegReadyListener = null;
         }
@@ -115,7 +108,7 @@ const SAMPLE_MKV_HEVC: MediaMetadata = {
   playbackStrategy: "needs_proxy",
   proxyPlan: "transcode_h264",
   playbackNotice:
-    "비디오 코덱(hevc/yuv420p10le)은 WebView 직접 재생을 지원하지 않아 720p H.264/AAC로 인코딩하여 재생합니다.",
+    "비디오 코덱(hevc/yuv420p10le)은 WebView 직접 재생을 지원하지 않아 720p H.264/AAC로 인코딩해야 재생할 수 있습니다.",
   streamKey: "media-mkv",
 };
 
@@ -123,13 +116,14 @@ describe("EditWorkspace", () => {
   beforeEach(() => {
     invokeMock.mockReset();
     openDialogMock.mockReset();
-    mediaUpdatedListener = null;
     ffmpegReadyListener = null;
     dragDropListener = null;
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     useJobStore.setState({ job: null, cancelling: false, error: null });
     useSubtitleStore.getState().reset();
+    useTimelineStore.getState().reset();
     useMediaStore.setState({
+      ...useMediaStore.getInitialState(),
       items: [],
       activeMediaId: null,
       currentTime: 0,
@@ -139,7 +133,6 @@ describe("EditWorkspace", () => {
       downloadingFfmpeg: false,
       pendingLoadPaths: [],
       probingKeyframesIds: {},
-      proxyAttemptStage: {},
       error: null,
       failures: [],
     });
@@ -337,7 +330,8 @@ describe("EditWorkspace", () => {
     });
   });
 
-  it("handles drag-and-drop and auto-switches to lightweight proxy when ready", async () => {
+  it("creates the preview only on request and allows editing without it", async () => {
+    const user = userEvent.setup();
     invokeMock.mockImplementation((command: string) => {
       if (command === "list_media_items") {
         return Promise.resolve({ ok: true, data: [] });
@@ -368,7 +362,6 @@ describe("EditWorkspace", () => {
 
     await waitFor(() => {
       expect(dragDropListener).not.toBeNull();
-      expect(mediaUpdatedListener).not.toBeNull();
     });
 
     act(() => {
@@ -377,29 +370,40 @@ describe("EditWorkspace", () => {
       });
     });
 
-    await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith(
-        "prepare_media_proxy",
-        expect.objectContaining({
-          mediaId: "media-mkv",
-          forceTranscode: false,
-        }),
-      );
+    const createButton = await screen.findByRole("button", {
+      name: "미리보기 만들기",
     });
-
     expect(screen.getByText("2560 × 1440")).toBeInTheDocument();
     expect(screen.getByText("없음")).toBeInTheDocument();
 
-    // 백엔드에서 프록시 준비 완료 이벤트 도착 시 스트림 URL이 proxy 키로 전환됨
+    // 미리보기 없이 다시 선택하고 컷을 편집해도 변환이 시작되지 않는다.
+    await user.click(screen.getByRole("button", { name: /^hdr\.mkv ?2560/ }));
+    await user.click(screen.getByRole("button", { name: "다음 키프레임" }));
+    await user.click(screen.getByRole("button", { name: "분할" }));
+    expect(
+      useTimelineStore.getState().clips.map((clip) => clip.sourceEndSec),
+    ).toEqual([expect.closeTo(2, 1), 60]);
+    expect(screen.getByRole("button", { name: "병합 저장" })).toBeEnabled();
+    expect(invokeMock).not.toHaveBeenCalledWith(
+      "prepare_media_proxy",
+      expect.anything(),
+    );
+
+    await user.click(createButton);
+    expect(invokeMock).toHaveBeenCalledWith(
+      "prepare_media_proxy",
+      expect.objectContaining({ mediaId: "media-mkv", forceTranscode: false }),
+    );
+    await waitFor(() => expect(createButton).toBeDisabled());
+
+    // 프록시가 준비되면 스트림 URL이 proxy 키로 전환됨
     act(() => {
-      mediaUpdatedListener?.({
-        payload: {
-          ...SAMPLE_MKV_HEVC,
-          playbackStrategy: "proxy_ready",
-          streamKey: "proxy-media-mkv",
-          playbackNotice:
-            "H.264/AAC 인코딩으로 재생 중입니다. 원본 파일은 변경되지 않았습니다.",
-        },
+      useMediaStore.getState().applyMediaUpdate({
+        ...SAMPLE_MKV_HEVC,
+        playbackStrategy: "proxy_ready",
+        streamKey: "proxy-media-mkv",
+        playbackNotice:
+          "H.264/AAC 인코딩으로 재생 중입니다. 원본 파일은 변경되지 않았습니다.",
       });
     });
 
@@ -410,6 +414,58 @@ describe("EditWorkspace", () => {
         "http://media.localhost/proxy-media-mkv",
       );
     });
+  });
+
+  it("offers the same button instead of converting when playback fails", async () => {
+    const user = userEvent.setup();
+    invokeMock.mockImplementation((command: string) =>
+      Promise.resolve({
+        ok: true,
+        data: command === "list_media_items" ? [SAMPLE_MP4] : null,
+      }),
+    );
+    const prepareMock = vi.fn();
+    useMediaStore.setState({
+      items: [SAMPLE_MP4],
+      activeMediaId: SAMPLE_MP4.id,
+      requestProxy: prepareMock,
+    });
+    render(<EditWorkspace />);
+    const failPlayback = () =>
+      fireEvent.error(document.querySelector("video") as HTMLVideoElement);
+    const finishPreview = (proxyPlan: MediaMetadata["proxyPlan"]) =>
+      act(() =>
+        useMediaStore.getState().applyMediaUpdate({
+          ...SAMPLE_MP4,
+          playbackStrategy: "proxy_ready",
+          proxyPlan,
+          streamKey: `proxy-${proxyPlan}-media-mp4`,
+        }),
+      );
+
+    failPlayback();
+    expect(prepareMock).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "미리보기 만들기" }));
+    expect(prepareMock).toHaveBeenLastCalledWith(SAMPLE_MP4.id, {
+      forceTranscode: false,
+    });
+
+    // 리먹싱한 미리보기도 재생하지 못하면 H.264 인코딩을 제공한다.
+    finishPreview("remux_only");
+    failPlayback();
+    await user.click(screen.getByRole("button", { name: "미리보기 만들기" }));
+    expect(prepareMock).toHaveBeenLastCalledWith(SAMPLE_MP4.id, {
+      forceTranscode: true,
+    });
+
+    finishPreview("transcode_h264");
+    failPlayback();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "동영상을 재생하지 못했습니다.",
+    );
+    expect(
+      screen.queryByRole("button", { name: "미리보기 만들기" }),
+    ).not.toBeInTheDocument();
   });
 
   it("downloads FFmpeg on demand when missing and auto-loads queued files upon completion", async () => {

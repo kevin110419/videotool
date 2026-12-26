@@ -51,7 +51,6 @@ describe("Phase 8 release UI and independent workflows regression", () => {
       downloadingFfmpeg: false,
       pendingLoadPaths: [],
       probingKeyframesIds: {},
-      proxyAttemptStage: {},
       error: null,
       failures: [],
     });

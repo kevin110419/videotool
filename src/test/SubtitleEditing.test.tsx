@@ -94,7 +94,6 @@ describe("Phase 4 Subtitle Timeline, Overlay, Editing, and SRT I/O", () => {
       downloadingFfmpeg: false,
       pendingLoadPaths: [],
       probingKeyframesIds: {},
-      proxyAttemptStage: {},
       error: null,
       failures: [],
     });

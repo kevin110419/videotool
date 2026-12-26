@@ -43,7 +43,7 @@ pub fn classify_playback_compatibility(
             PlaybackStrategy::NeedsProxy,
             ProxyPlan::RemuxOnly,
             Some(format!(
-                "컨테이너({})는 브라우저 직접 재생이 불안정하여 무재인코딩 MP4 리먹싱으로 재생합니다.",
+                "컨테이너({})는 브라우저 직접 재생이 불안정하여 재인코딩 없이 MP4로 리먹싱해야 재생할 수 있습니다.",
                 metadata.container_format
             )),
         );
@@ -55,7 +55,7 @@ pub fn classify_playback_compatibility(
             PlaybackStrategy::NeedsProxy,
             ProxyPlan::RemuxAudioAac,
             Some(format!(
-                "오디오 코덱({audio_desc})은 WebView에서 직접 재생되지 않아 비디오는 복사하고 오디오만 AAC로 인코딩하여 재생합니다."
+                "오디오 코덱({audio_desc})은 WebView에서 직접 재생되지 않아 비디오는 복사하고 오디오만 AAC로 인코딩해야 재생할 수 있습니다."
             )),
         );
     }
@@ -69,7 +69,7 @@ pub fn classify_playback_compatibility(
         PlaybackStrategy::NeedsProxy,
         ProxyPlan::TranscodeH264,
         Some(format!(
-            "비디오 코덱({}{})은 WebView 직접 재생을 지원하지 않아 720p H.264/AAC로 인코딩하여 재생합니다.",
+            "비디오 코덱({}{})은 WebView 직접 재생을 지원하지 않아 720p H.264/AAC로 인코딩해야 재생할 수 있습니다.",
             metadata.video_codec, pix_desc
         )),
     )
