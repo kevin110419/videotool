@@ -51,6 +51,12 @@ export function saveTranslateSettings(
   return invokeIpc<AppBootstrap>("save_translate_settings", { translate });
 }
 
+export function saveExportSettings(
+  settings: AppConfig["export"],
+): Promise<AppBootstrap> {
+  return invokeIpc<AppBootstrap>("save_export_settings", { export: settings });
+}
+
 export function reloadAppConfig(): Promise<AppBootstrap> {
   return invokeIpc<AppBootstrap>("reload_config");
 }

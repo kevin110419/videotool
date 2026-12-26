@@ -1,6 +1,7 @@
 use super::ffprobe::parse_rational_fps;
 use super::proxy::parse_ffmpeg_progress_sec;
 use super::{hide_console_window, MediaError, MediaMetadata, MediaRegistry};
+use crate::config::ExportConfig;
 use crate::jobs::{JobContext, JobError};
 use crate::subtitle::srt::format_srt_timestamp;
 use futures_util::{stream, StreamExt, TryStreamExt};
@@ -10,17 +11,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
-/// PRESET-01: 정밀 재인코딩 전환 시 고정 파라미터
+/// PRESET-01·PRESET-10: 정밀 재인코딩의 고정 파라미터
 pub const PRESET_REENCODE_CONTAINER: &str = "matroska";
 pub const PRESET_REENCODE_EXTENSION: &str = "mkv";
-pub const PRESET_REENCODE_VIDEO_CODEC: &str = "libx264";
-pub const PRESET_REENCODE_CRF: &str = "21";
-pub const PRESET_REENCODE_PRESET: &str = "fast";
 pub const PRESET_REENCODE_PIX_FMT: &str = "yuv420p";
 pub const PRESET_REENCODE_AUDIO_CODEC: &str = "libopus";
 pub const PRESET_REENCODE_AUDIO_BITRATE: &str = "96k";
 
 const MIN_CLIP_DURATION_SEC: f64 = 0.01;
+/// 폴더와 확장자, 중복 방지 번호를 붙여도 파일 시스템의 255자(Linux는 바이트) 제한을 넘지 않는 길이
+const MAX_FILE_NAME_LEN: usize = 230;
 const FPS_COMPAT_TOLERANCE: f64 = 0.05;
 /// 컷 시각을 화면에 보이는 프레임의 시작으로 맞추는 최대 거리. 멈춘 화면처럼 더 긴 프레임에서는 지정한 시각을 유지한다.
 const MAX_FRAME_SNAP_SEC: f64 = 0.1;
@@ -37,6 +37,29 @@ pub enum ExportMode {
 pub enum EncodingMode {
     Lossless,
     ReencodeMkv,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoCodec {
+    H264,
+    Av1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoEncoder {
+    Software,
+    Nvenc,
+    Amf,
+    Qsv,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RateControl {
+    Quality,
+    Bitrate,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82,6 +105,9 @@ pub struct ExportCompletedEvent {
     pub encoding_mode: EncodingMode,
     pub output_paths: Vec<String>,
     pub used_reencode: bool,
+    /// 하드웨어 인코더가 실패해 소프트웨어 인코더로 저장했을 때의 안내
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_notice: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -416,7 +442,7 @@ pub fn check_stream_compatibility(
         }
     } else {
         let mut summary = format!(
-            "무손실로 저장할 수 없는 항목 {}건이 감지되었습니다. 정밀 재인코딩(MKV / H.264 + Opus)으로 전환하여 저장할 수 있습니다.",
+            "무손실로 저장할 수 없는 항목 {}건이 감지되었습니다. 정밀 재인코딩(MKV)으로 전환하여 저장할 수 있습니다.",
             mismatches.len()
         );
         if starts_off_keyframe {
@@ -477,46 +503,80 @@ pub fn build_merged_output_path(
         resolve_source_extension(first_source)
     };
     let base_name = format!("{stem}_merged");
-    resolve_non_colliding_path(output_dir, &base_name, &ext, &HashSet::new(), protected_sources)
+    resolve_non_colliding_path(output_dir, &base_name, &ext, protected_sources)
 }
 
-/// PRESET-01 개별 컷 파일명: `{원본명}_cut_{순번:03d}.{확장자}` (재인코딩 시 `.mkv`)
+/// PRESET-10 개별 컷 파일명: 패턴의 변수를 채우고 확장자를 붙인다. (재인코딩 시 `.mkv`)
 pub fn build_individual_cut_output_path(
     output_dir: &Path,
-    source: &Path,
+    clip: &ResolvedExportClip,
     one_based_index: usize,
+    pattern: &str,
     reencode: bool,
-    reserved: &HashSet<PathBuf>,
     protected_sources: &HashSet<PathBuf>,
 ) -> PathBuf {
-    let stem = resolve_file_stem(source);
     let ext = if reencode {
         PRESET_REENCODE_EXTENSION.to_string()
     } else {
-        resolve_source_extension(source)
+        resolve_source_extension(&clip.source_path)
     };
-    let base_name = format!("{stem}_cut_{one_based_index:03}");
-    resolve_non_colliding_path(output_dir, &base_name, &ext, reserved, protected_sources)
+    let clock = |sec: f64| format_clock(sec)[..8].replace(':', "");
+    let base_name = sanitize_file_name(
+        &pattern
+            .replace("{순번}", &format!("{one_based_index:03}"))
+            .replace("{시작}", &clock(clip.start_sec))
+            .replace("{종료}", &clock(clip.end_sec))
+            // 원본명에 다른 변수와 같은 글자가 있어도 바뀌지 않도록 마지막에 채운다.
+            .replace("{원본명}", &resolve_file_stem(&clip.source_path)),
+    );
+    resolve_non_colliding_path(output_dir, &base_name, &ext, protected_sources)
+}
+
+/// Windows와 Linux에서 모두 쓸 수 있는 파일명으로 바꾼다.
+fn sanitize_file_name(raw: &str) -> String {
+    let mut name: String = raw
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+        .collect();
+    let len = |name: &str| {
+        if cfg!(windows) {
+            name.encode_utf16().count()
+        } else {
+            name.len()
+        }
+    };
+    while len(&name) > MAX_FILE_NAME_LEN {
+        name.pop();
+    }
+    let name = name.trim().trim_end_matches(['.', ' ']);
+
+    // Windows는 확장자를 붙여도 장치 이름으로 시작하는 파일을 만들 수 없다.
+    let device = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let is_numbered_device = ["COM", "LPT"].iter().any(|prefix| {
+        device
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.len() == 1 && rest.as_bytes()[0].is_ascii_digit())
+    });
+    if name.is_empty() || is_numbered_device || ["CON", "PRN", "AUX", "NUL"].contains(&&*device) {
+        return format!("_{name}");
+    }
+    name.to_string()
 }
 
 fn resolve_non_colliding_path(
     output_dir: &Path,
     base_name: &str,
     ext: &str,
-    reserved: &HashSet<PathBuf>,
     protected_sources: &HashSet<PathBuf>,
 ) -> PathBuf {
     let first = output_dir.join(format!("{base_name}.{ext}"));
-    if !first.exists() && !reserved.contains(&first) && !protected_sources.contains(&first) {
+    if !first.exists() && !protected_sources.contains(&first) {
         return first;
     }
 
     for suffix in 1..10_000 {
         let candidate = output_dir.join(format!("{base_name}_{suffix}.{ext}"));
-        if !candidate.exists()
-            && !reserved.contains(&candidate)
-            && !protected_sources.contains(&candidate)
-        {
+        if !candidate.exists() && !protected_sources.contains(&candidate) {
             return candidate;
         }
     }
@@ -599,9 +659,66 @@ fn ensure_even_dimension(value: u32) -> u32 {
     }
 }
 
-/// PRESET-01 정밀 재인코딩 병합 FFmpeg 인자 생성.
-/// MKV 기본 먹싱 / H.264(libx264, CRF 21, preset fast, yuv420p) + Opus(libopus, 96k).
-pub fn build_reencode_merge_args(clips: &[ResolvedExportClip], output: &Path) -> Vec<String> {
+/// 선택한 코덱·인코더·품질의 비디오 인코더 인자. 하드웨어 인코더도 같은 품질값에서 소프트웨어 인코더 이상의 화질로 저장한다.
+fn build_video_encoder_args(options: &ExportConfig, encoder: VideoEncoder) -> Vec<String> {
+    let (name, preset) = match (options.codec, encoder) {
+        (VideoCodec::H264, VideoEncoder::Software) => ("libx264", "fast"),
+        (VideoCodec::H264, VideoEncoder::Nvenc) => ("h264_nvenc", "p5"),
+        (VideoCodec::H264, VideoEncoder::Amf) => ("h264_amf", "balanced"),
+        (VideoCodec::H264, VideoEncoder::Qsv) => ("h264_qsv", "medium"),
+        (VideoCodec::Av1, VideoEncoder::Software) => ("libsvtav1", "8"),
+        (VideoCodec::Av1, VideoEncoder::Nvenc) => ("av1_nvenc", "p5"),
+        (VideoCodec::Av1, VideoEncoder::Amf) => ("av1_amf", "balanced"),
+        (VideoCodec::Av1, VideoEncoder::Qsv) => ("av1_qsv", "medium"),
+    };
+    let mut args = vec!["-c:v".to_string(), name.to_string()];
+    args.extend(["-preset".to_string(), preset.to_string()]);
+
+    if options.rate_control == RateControl::Bitrate {
+        args.extend(["-b:v".to_string(), format!("{}M", options.bitrate_mbps)]);
+    } else {
+        let quality = match options.codec {
+            VideoCodec::H264 => options.h264_quality,
+            VideoCodec::Av1 => options.av1_quality,
+        };
+        let q = quality.to_string();
+        let q = q.as_str();
+        let quality_args = match encoder {
+            VideoEncoder::Software => vec!["-crf", q],
+            VideoEncoder::Nvenc => vec!["-rc", "vbr", "-cq", q, "-b:v", "0"],
+            // 스트림을 지정하지 않으면 libopus에도 적용되어 오디오 인코더가 열리지 않는다.
+            VideoEncoder::Qsv => vec!["-global_quality:v", q],
+            VideoEncoder::Amf if options.codec == VideoCodec::H264 => {
+                vec!["-rc", "cqp", "-qp_i", q, "-qp_p", q, "-qp_b", q]
+            }
+            VideoEncoder::Amf => {
+                // av1_amf의 QP는 0~255 범위이며, 측정 결과 CRF의 약 3.2배에서 화질이 같다.
+                let qp = (quality * 16 / 5).to_string();
+                args.extend(
+                    ["-rc", "cqp", "-qp_i", &qp, "-qp_p", &qp].map(str::to_string),
+                );
+                Vec::new()
+            }
+        };
+        args.extend(quality_args.into_iter().map(str::to_string));
+    }
+
+    // QSV 인코더는 yuv420p 입력을 받지 않는다.
+    let pix_fmt = match encoder {
+        VideoEncoder::Qsv => "nv12",
+        _ => PRESET_REENCODE_PIX_FMT,
+    };
+    args.extend(["-pix_fmt".to_string(), pix_fmt.to_string()]);
+    args
+}
+
+/// 정밀 재인코딩 병합 FFmpeg 인자 생성. MKV 컨테이너와 Opus(libopus, 96k) 오디오는 고정이다.
+pub fn build_reencode_merge_args(
+    clips: &[ResolvedExportClip],
+    output: &Path,
+    options: &ExportConfig,
+    encoder: VideoEncoder,
+) -> Vec<String> {
     let target_w = ensure_even_dimension(clips[0].metadata.width);
     let target_h = ensure_even_dimension(clips[0].metadata.height);
     let target_fps = if clips[0].metadata.fps.is_finite() && clips[0].metadata.fps > 0.0 {
@@ -679,16 +796,7 @@ pub fn build_reencode_merge_args(clips: &[ResolvedExportClip], output: &Path) ->
         args.extend(["-map".to_string(), "[aout]".to_string()]);
     }
 
-    args.extend([
-        "-c:v".to_string(),
-        PRESET_REENCODE_VIDEO_CODEC.to_string(),
-        "-crf".to_string(),
-        PRESET_REENCODE_CRF.to_string(),
-        "-preset".to_string(),
-        PRESET_REENCODE_PRESET.to_string(),
-        "-pix_fmt".to_string(),
-        PRESET_REENCODE_PIX_FMT.to_string(),
-    ]);
+    args.extend(build_video_encoder_args(options, encoder));
 
     if has_any_audio {
         args.extend([
@@ -716,6 +824,7 @@ pub async fn run_export_with_job(
     mode: ExportMode,
     output_dir: &Path,
     use_reencode: bool,
+    options: &ExportConfig,
 ) -> Result<ExportCompletedEvent, JobError> {
     ctx.check_cancelled()?;
 
@@ -725,6 +834,12 @@ pub async fn run_export_with_job(
     })?;
 
     let protected_sources: HashSet<PathBuf> = clips.iter().map(|c| c.source_path.clone()).collect();
+    let mut reencoder = Reencoder {
+        ffmpeg_bin,
+        options,
+        encoder: options.encoder,
+        fallback_notice: None,
+    };
 
     let output_paths = match mode {
         ExportMode::IndividualCuts => {
@@ -735,11 +850,13 @@ pub async fn run_export_with_job(
                 output_dir,
                 &protected_sources,
                 use_reencode,
+                &mut reencoder,
             )
             .await?
         }
         ExportMode::Merge if use_reencode => vec![
-            execute_reencode_merge(ctx, ffmpeg_bin, clips, output_dir, &protected_sources).await?,
+            execute_reencode_merge(ctx, clips, output_dir, &protected_sources, &mut reencoder)
+                .await?,
         ],
         ExportMode::Merge => vec![
             execute_lossless_merge(ctx, ffmpeg_bin, clips, output_dir, &protected_sources).await?,
@@ -758,7 +875,74 @@ pub async fn run_export_with_job(
             .map(|p| p.to_string_lossy().into_owned())
             .collect(),
         used_reencode: use_reencode,
+        fallback_notice: reencoder.fallback_notice,
     })
+}
+
+struct Reencoder<'a> {
+    ffmpeg_bin: &'a Path,
+    options: &'a ExportConfig,
+    /// 하드웨어 인코더가 한 번 실패하면 남은 컷도 소프트웨어 인코더로 저장한다.
+    encoder: VideoEncoder,
+    fallback_notice: Option<String>,
+}
+
+impl Reencoder<'_> {
+    async fn run(
+        &mut self,
+        ctx: &JobContext,
+        clips: &[ResolvedExportClip],
+        output: &Path,
+        start_pct: u8,
+        end_pct: u8,
+        stage: &str,
+    ) -> Result<(), JobError> {
+        let duration = clips
+            .iter()
+            .map(ResolvedExportClip::duration_sec)
+            .sum::<f64>()
+            .max(0.001);
+        let args = build_reencode_merge_args(clips, output, self.options, self.encoder);
+        let result = run_ffmpeg_with_progress(
+            ctx, self.ffmpeg_bin, &args, duration, start_pct, end_pct, stage,
+        )
+        .await;
+
+        let detail = match result {
+            Err(JobError::Subprocess(detail)) if self.encoder != VideoEncoder::Software => detail,
+            other => return other,
+        };
+        self.fallback_notice = Some(describe_encoder_failure(
+            self.options.codec,
+            self.encoder,
+            &detail,
+        ));
+        self.encoder = VideoEncoder::Software;
+        let stage = format!("{stage} 하드웨어 인코더를 사용할 수 없어 소프트웨어 인코더로 전환했습니다.");
+        ctx.report_progress(start_pct, &stage);
+        let args = build_reencode_merge_args(clips, output, self.options, self.encoder);
+        run_ffmpeg_with_progress(
+            ctx, self.ffmpeg_bin, &args, duration, start_pct, end_pct, &stage,
+        )
+        .await
+    }
+}
+
+fn describe_encoder_failure(codec: VideoCodec, encoder: VideoEncoder, detail: &str) -> String {
+    let (label, vendor) = match encoder {
+        VideoEncoder::Nvenc => ("NVIDIA NVENC", "NVIDIA"),
+        VideoEncoder::Amf => ("AMD AMF", "AMD"),
+        VideoEncoder::Qsv => ("Intel QSV", "Intel"),
+        VideoEncoder::Software => ("소프트웨어", ""),
+    };
+    let codec = match codec {
+        VideoCodec::H264 => "H.264",
+        VideoCodec::Av1 => "AV1",
+    };
+    let cause: String = detail.lines().next().unwrap_or("").chars().take(300).collect();
+    format!(
+        "{label} 인코더로 저장하지 못해 소프트웨어 인코더로 저장했습니다. {codec} 인코딩을 지원하는 {vendor} GPU와 최신 드라이버가 필요합니다. 원인: {cause}"
+    )
 }
 
 async fn execute_individual_cuts(
@@ -768,29 +952,33 @@ async fn execute_individual_cuts(
     output_dir: &Path,
     protected_sources: &HashSet<PathBuf>,
     use_reencode: bool,
+    reencoder: &mut Reencoder<'_>,
 ) -> Result<Vec<PathBuf>, JobError> {
     let total_duration: f64 = clips.iter().map(ResolvedExportClip::duration_sec).sum();
     let safe_total = total_duration.max(0.001);
     let mut completed_duration = 0.0;
-    let mut reserved = HashSet::new();
     let mut final_paths = Vec::with_capacity(clips.len());
     let total_clips = clips.len();
+    let reencoder_pattern = reencoder.options.file_name_pattern.clone();
 
     for (idx, clip) in clips.iter().enumerate() {
         ctx.check_cancelled()?;
-        // 재인코딩을 허용해도 무손실로 저장할 수 있는 클립은 그대로 복사한다.
-        let reencode = use_reencode && clip.copy_range.is_none();
-        let final_path = build_individual_cut_output_path(
-            output_dir,
-            &clip.source_path,
-            idx + 1,
-            reencode,
-            &reserved,
-            protected_sources,
-        );
-        reserved.insert(final_path.clone());
+        // 무손실 모드에서는 재인코딩을 허용해도 무손실로 저장할 수 있는 클립은 그대로 복사한다.
+        let precise = reencoder.options.mode == EncodingMode::ReencodeMkv;
+        let reencode = use_reencode && (precise || clip.copy_range.is_none());
+        // 저장하는 동안 같은 이름의 파일이 생겨도 덮어쓰지 않도록 이름은 저장 직전에 다시 정한다.
+        let output_path = || {
+            build_individual_cut_output_path(
+                output_dir,
+                clip,
+                idx + 1,
+                &reencoder_pattern,
+                reencode,
+                protected_sources,
+            )
+        };
 
-        let ext = resolve_source_extension(&final_path);
+        let ext = resolve_source_extension(&output_path());
         let temp_output = build_part_path(output_dir, ctx.job_id(), idx, &ext);
         ctx.register_temp_path(temp_output.clone());
 
@@ -805,16 +993,22 @@ async fn execute_individual_cuts(
         let clip_dur = clip.duration_sec();
         let end_pct = (5.0 + ((completed_duration + clip_dur) / safe_total) * 90.0).round() as u8;
         if reencode {
-            let args = build_reencode_merge_args(std::slice::from_ref(clip), &temp_output);
-            run_ffmpeg_with_progress(
-                ctx, ffmpeg_bin, &args, clip_dur, base_pct, end_pct, &stage,
-            )
-            .await?;
+            reencoder
+                .run(
+                    ctx,
+                    std::slice::from_ref(clip),
+                    &temp_output,
+                    base_pct,
+                    end_pct,
+                    &stage,
+                )
+                .await?;
         } else {
             copy_clip(ctx, ffmpeg_bin, clip, &temp_output, base_pct, end_pct, &stage).await?;
         }
 
         ctx.check_cancelled()?;
+        let final_path = output_path();
         commit_output_file(&temp_output, &final_path)?;
         completed_duration += clip_dur;
         final_paths.push(final_path);
@@ -831,9 +1025,10 @@ async fn execute_lossless_merge(
     output_dir: &Path,
     protected_sources: &HashSet<PathBuf>,
 ) -> Result<PathBuf, JobError> {
-    let final_path =
-        build_merged_output_path(output_dir, &clips[0].source_path, false, protected_sources);
-    let ext = resolve_source_extension(&final_path);
+    // 저장하는 동안 같은 이름의 파일이 생겨도 덮어쓰지 않도록 이름은 저장 직전에 다시 정한다.
+    let output_path =
+        || build_merged_output_path(output_dir, &clips[0].source_path, false, protected_sources);
+    let ext = resolve_source_extension(&output_path());
 
     if clips.len() == 1 {
         let clip = &clips[0];
@@ -845,6 +1040,7 @@ async fn execute_lossless_merge(
         copy_clip(ctx, ffmpeg_bin, clip, &temp_output, 5, 95, stage).await?;
         ctx.check_cancelled()?;
         ctx.report_progress(98, "출력 파일을 저장하는 중...");
+        let final_path = output_path();
         commit_output_file(&temp_output, &final_path)?;
         return Ok(final_path);
     }
@@ -898,32 +1094,29 @@ async fn execute_lossless_merge(
 
     ctx.check_cancelled()?;
     ctx.report_progress(98, "병합 파일을 저장하는 중...");
+    let final_path = output_path();
     commit_output_file(&temp_output, &final_path)?;
     Ok(final_path)
 }
 
 async fn execute_reencode_merge(
     ctx: &JobContext,
-    ffmpeg_bin: &Path,
     clips: &[ResolvedExportClip],
     output_dir: &Path,
     protected_sources: &HashSet<PathBuf>,
+    reencoder: &mut Reencoder<'_>,
 ) -> Result<PathBuf, JobError> {
-    let final_path =
-        build_merged_output_path(output_dir, &clips[0].source_path, true, protected_sources);
     let temp_output = build_part_path(output_dir, ctx.job_id(), 0, PRESET_REENCODE_EXTENSION);
     ctx.register_temp_path(temp_output.clone());
 
-    let total_duration: f64 = clips.iter().map(ResolvedExportClip::duration_sec).sum();
-    let stage = "정밀 재인코딩 병합 중 (MKV / H.264 + Opus)...";
+    let stage = "정밀 재인코딩 병합 중 (MKV)...";
     ctx.report_progress(5, stage);
-
-    let args = build_reencode_merge_args(clips, &temp_output);
-    run_ffmpeg_with_progress(ctx, ffmpeg_bin, &args, total_duration.max(0.001), 5, 96, stage)
-        .await?;
+    reencoder.run(ctx, clips, &temp_output, 5, 96, stage).await?;
 
     ctx.check_cancelled()?;
     ctx.report_progress(98, "재인코딩 병합 파일을 저장하는 중...");
+    let final_path =
+        build_merged_output_path(output_dir, &clips[0].source_path, true, protected_sources);
     commit_output_file(&temp_output, &final_path)?;
     Ok(final_path)
 }
@@ -1182,7 +1375,6 @@ mod tests {
         let protected = HashSet::new();
 
         let intro_path = Path::new("clips").join("intro.mp4");
-        let stream_path = Path::new("clips").join("stream.mkv");
 
         let merged_lossless = build_merged_output_path(
             temp.path(),
@@ -1218,19 +1410,85 @@ mod tests {
             Some("intro_merged_1.mp4")
         );
 
-        let reserved = HashSet::new();
-        let cut = build_individual_cut_output_path(
-            temp.path(),
-            &stream_path,
-            3,
-            false,
-            &reserved,
-            &protected,
+    }
+
+    #[test]
+    fn individual_cut_filenames_follow_the_pattern_and_never_reuse_an_existing_name() {
+        let temp = TempDir::new().expect("temp dir");
+        let mut clip = make_resolved_clip(
+            "clips/stream.ts", "h264", 640, 360, 30.0, None, None, 3_725.9, 3_790.0,
         );
+        let name = |clip: &ResolvedExportClip, pattern: &str, reencode: bool| {
+            build_individual_cut_output_path(temp.path(), clip, 3, pattern, reencode, &HashSet::new())
+                .file_name()
+                .and_then(|n| n.to_str())
+                .expect("file name")
+                .to_string()
+        };
+
+        let default_pattern = ExportConfig::default().file_name_pattern;
+        assert_eq!(name(&clip, &default_pattern, false), "stream_cut_003.ts");
+        assert_eq!(name(&clip, &default_pattern, true), "stream_cut_003.mkv");
         assert_eq!(
-            cut.file_name().and_then(|n| n.to_str()),
-            Some("stream_cut_003.mkv")
+            name(&clip, "{순번} {시작}-{종료} {원본명}", true),
+            "003 010205-010310 stream.mkv"
         );
+
+        // 다른 폴더나 장치를 가리키는 이름도 저장 폴더 안의 일반 파일이 된다.
+        for (pattern, expected) in [
+            (r#"a<b>c:d"e/f\g|h?i*j"#, "a_b_c_d_e_f_g_h_i_j.mkv"),
+            ("../{순번}", ".._003.mkv"),
+            ("NUL", "_NUL.mkv"),
+            ("com1.{순번}", "_com1.003.mkv"),
+            ("comment", "comment.mkv"),
+            (" 컷 {순번}. ", "컷 003.mkv"),
+            ("..", "_.mkv"),
+        ] {
+            assert_eq!(name(&clip, pattern, true), expected, "{pattern}");
+        }
+        let long = name(&clip, &"가".repeat(400), true);
+        fs::write(temp.path().join(&long), b"existing").expect("long name is usable");
+        assert_ne!(name(&clip, &"가".repeat(400), true), long);
+
+        fs::write(temp.path().join("고정.mkv"), b"existing").expect("write existing");
+        assert_eq!(name(&clip, "고정", true), "고정_1.mkv");
+
+        clip.source_path = PathBuf::from("clips/{순번}.mp4");
+        assert_eq!(name(&clip, "{원본명}_{순번}", false), "{순번}_003.mp4");
+    }
+
+    #[test]
+    fn encoder_args_reflect_the_selected_codec_encoder_and_quality() {
+        use RateControl::{Bitrate, Quality};
+        use VideoCodec::{Av1, H264};
+        use VideoEncoder::{Amf, Nvenc, Qsv, Software};
+
+        let clips = [make_resolved_clip(
+            "a.mp4", "h264", 1280, 720, 30.0, None, None, 0.0, 2.0,
+        )];
+        for (codec, encoder, rate_control, expected) in [
+            (H264, Software, Quality, "-c:v libx264 -preset fast -crf 18 -pix_fmt yuv420p"),
+            (H264, Software, Bitrate, "-c:v libx264 -preset fast -b:v 25M -pix_fmt yuv420p"),
+            (Av1, Software, Quality, "-c:v libsvtav1 -preset 8 -crf 40 -pix_fmt yuv420p"),
+            (H264, Nvenc, Quality, "-c:v h264_nvenc -preset p5 -rc vbr -cq 18 -b:v 0"),
+            (Av1, Nvenc, Quality, "-c:v av1_nvenc -preset p5 -rc vbr -cq 40 -b:v 0"),
+            (Av1, Nvenc, Bitrate, "-c:v av1_nvenc -preset p5 -b:v 25M"),
+            (H264, Amf, Quality, "-c:v h264_amf -preset balanced -rc cqp -qp_i 18 -qp_p 18 -qp_b 18"),
+            (Av1, Amf, Quality, "-c:v av1_amf -preset balanced -rc cqp -qp_i 128 -qp_p 128"),
+            (H264, Qsv, Quality, "-c:v h264_qsv -preset medium -global_quality:v 18 -pix_fmt nv12"),
+            (Av1, Qsv, Bitrate, "-c:v av1_qsv -preset medium -b:v 25M -pix_fmt nv12"),
+        ] {
+            let options = ExportConfig {
+                codec,
+                rate_control,
+                h264_quality: 18,
+                av1_quality: 40,
+                bitrate_mbps: 25,
+                ..ExportConfig::default()
+            };
+            let args = build_reencode_merge_args(&clips, Path::new("o.mkv"), &options, encoder);
+            assert!(args.join(" ").contains(expected), "{expected}: {args:?}");
+        }
     }
 
     #[test]
@@ -1283,7 +1541,12 @@ mod tests {
             ),
         ];
 
-        let reencode_args = build_reencode_merge_args(&clips, Path::new("merged.mkv"));
+        let reencode_args = build_reencode_merge_args(
+            &clips,
+            Path::new("merged.mkv"),
+            &ExportConfig::default(),
+            VideoEncoder::Software,
+        );
         assert!(reencode_args.windows(2).any(|w| w == ["-c:v", "libx264"]));
         assert!(reencode_args.windows(2).any(|w| w == ["-crf", "21"]));
         assert!(reencode_args.windows(2).any(|w| w == ["-preset", "fast"]));

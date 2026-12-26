@@ -2,10 +2,13 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditWorkspace } from "../components/EditWorkspace";
+import { useAppStore } from "../stores/appStore";
 import { useJobStore } from "../stores/jobStore";
 import { useMediaStore } from "../stores/mediaStore";
+import { useSttStore } from "../stores/sttStore";
 import { useSubtitleStore } from "../stores/subtitleStore";
 import { useTimelineStore } from "../stores/timelineStore";
+import type { AppBootstrap, ExportConfig } from "../types/ipc";
 import type {
   CompatibilityReport,
   ExportCompletedEvent,
@@ -106,6 +109,63 @@ const CLIP_B: MediaMetadata = {
   streamKey: "proxy-media-b",
 };
 
+const EXPORT_CONFIG: ExportConfig = {
+  mode: "lossless",
+  codec: "h264",
+  encoder: "software",
+  rateControl: "quality",
+  h264Quality: 21,
+  av1Quality: 32,
+  bitrateMbps: 10,
+  fileNamePattern: "{원본명}_cut_{순번}",
+};
+
+/** 설정 파일을 읽고 쓰는 명령을 흉내 내고, 나머지 명령은 respond의 값을 반환한다. */
+function mockCommands(respond: (cmd: string) => unknown) {
+  let saved = EXPORT_CONFIG;
+  invokeMock.mockImplementation(
+    async (cmd: string, args?: { export?: ExportConfig }) => {
+      if (cmd === "save_export_settings" && args?.export) {
+        saved = args.export;
+      }
+      if (cmd === "reload_config" || cmd === "save_export_settings") {
+        return {
+          ok: true,
+          data: { config: { export: saved } } as unknown as AppBootstrap,
+        };
+      }
+      if (cmd === "list_media_items") {
+        return { ok: true, data: [CLIP_A, CLIP_B] };
+      }
+      if (cmd === "check_ffmpeg_status") {
+        return { ok: true, data: { available: true } };
+      }
+      return { ok: true, data: respond(cmd) ?? null };
+    },
+  );
+}
+
+const EXPORT_JOB = {
+  jobId: "export-1",
+  name: "영상 저장",
+  kind: "general",
+  status: "running",
+  progress: 0,
+  stage: "저장 중",
+};
+
+type User = ReturnType<typeof userEvent.setup>;
+
+async function openExportSettings(user: User, button: string) {
+  await user.click(screen.getByRole("button", { name: button }));
+  await screen.findByRole("button", { name: "폴더 선택 후 저장" });
+}
+
+const startExportSettings = (user: User) =>
+  user.click(screen.getByRole("button", { name: "폴더 선택 후 저장" }));
+
+const calledCommands = () => invokeMock.mock.calls.map(([cmd]) => cmd);
+
 describe("Phase 3 Cut Editing and Export", () => {
   beforeEach(() => {
     invokeMock.mockReset();
@@ -133,15 +193,9 @@ describe("Phase 3 Cut Editing and Export", () => {
 
     useTimelineStore.getState().ensureMediaOnTimeline([CLIP_A, CLIP_B]);
 
-    invokeMock.mockImplementation(async (cmd: string) => {
-      if (cmd === "list_media_items") {
-        return { ok: true, data: [CLIP_A, CLIP_B] };
-      }
-      if (cmd === "check_ffmpeg_status") {
-        return { ok: true, data: { available: true } };
-      }
-      return { ok: true, data: null };
-    });
+    useSttStore.getState().reset();
+    useAppStore.setState({ activeWorkspace: "edit", error: null });
+    mockCommands(() => null);
   });
 
   afterEach(() => {
@@ -241,42 +295,25 @@ describe("Phase 3 Cut Editing and Export", () => {
     };
 
     openDialogMock.mockResolvedValue("C:\\exports");
-    invokeMock.mockImplementation(async (cmd: string) => {
-      if (cmd === "list_media_items") {
-        return { ok: true, data: [CLIP_A, CLIP_B] };
-      }
-      if (cmd === "check_ffmpeg_status") {
-        return { ok: true, data: { available: true } };
-      }
+    mockCommands((cmd) => {
       if (cmd === "check_export_compatibility") {
-        return { ok: true, data: mismatchReport };
+        return mismatchReport;
       }
-      if (cmd === "start_export_job") {
-        return {
-          ok: true,
-          data: {
-            jobId: "export-1",
-            name: "정밀 재인코딩 영상 병합 저장 (MKV)",
-            kind: "general",
-            status: "running",
-            progress: 0,
-            stage: "정밀 재인코딩 병합 중...",
-          },
-        };
-      }
-      return { ok: true, data: null };
+      return cmd === "start_export_job" ? EXPORT_JOB : null;
     });
 
     render(<EditWorkspace />);
 
-    await user.click(screen.getByRole("button", { name: "병합 저장" }));
+    await openExportSettings(user, "병합 저장");
+    await startExportSettings(user);
 
     // 불일치 확인 대화상자가 표시되고, 아직 start_export_job은 호출되지 않아야 한다.
     expect(
       await screen.findByText(/무손실 저장 불가/),
     ).toBeInTheDocument();
-    expect(screen.getByText(/H\.264 \(libx264, CRF 21, fast, yuv420p\)/)).toBeInTheDocument();
-    expect(screen.getByText(/Opus 96k/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/MKV · H\.264 · 소프트웨어 인코더 · 품질값 21 · Opus 96k/),
+    ).toBeInTheDocument();
     expect(
       invokeMock.mock.calls.some(([cmd]) => cmd === "start_export_job"),
     ).toBe(false);
@@ -320,34 +357,16 @@ describe("Phase 3 Cut Editing and Export", () => {
   it("starts individual cut lossless export without a dialog when every clip can be copied", async () => {
     const user = userEvent.setup();
     openDialogMock.mockResolvedValue("C:\\exports");
-    invokeMock.mockImplementation(async (cmd: string) => {
-      if (cmd === "list_media_items") {
-        return { ok: true, data: [CLIP_A, CLIP_B] };
-      }
-      if (cmd === "check_ffmpeg_status") {
-        return { ok: true, data: { available: true } };
-      }
+    mockCommands((cmd) => {
       if (cmd === "check_export_compatibility") {
-        return { ok: true, data: { compatible: true, mismatches: [], summary: "" } };
+        return { compatible: true, mismatches: [], summary: "" };
       }
-      if (cmd === "start_export_job") {
-        return {
-          ok: true,
-          data: {
-            jobId: "export-2",
-            name: "개별 컷 일괄 저장",
-            kind: "general",
-            status: "running",
-            progress: 0,
-            stage: "개별 컷 저장 (1/2)",
-          },
-        };
-      }
-      return { ok: true, data: null };
+      return cmd === "start_export_job" ? EXPORT_JOB : null;
     });
 
     render(<EditWorkspace />);
-    await user.click(screen.getByRole("button", { name: "개별 컷 저장" }));
+    await openExportSettings(user, "개별 컷 저장");
+    await startExportSettings(user);
 
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith(
@@ -367,17 +386,9 @@ describe("Phase 3 Cut Editing and Export", () => {
   it("asks before re-encoding individual cuts that do not start on a keyframe", async () => {
     const user = userEvent.setup();
     openDialogMock.mockResolvedValue("C:\\exports");
-    invokeMock.mockImplementation(async (cmd: string) => {
-      if (cmd === "list_media_items") {
-        return { ok: true, data: [CLIP_A, CLIP_B] };
-      }
-      if (cmd === "check_ffmpeg_status") {
-        return { ok: true, data: { available: true } };
-      }
-      if (cmd === "check_export_compatibility") {
-        return {
-          ok: true,
-          data: {
+    mockCommands((cmd) =>
+      cmd === "check_export_compatibility"
+        ? {
             compatible: false,
             mismatches: [
               {
@@ -389,14 +400,13 @@ describe("Phase 3 Cut Editing and Export", () => {
               },
             ],
             summary: "무손실로 저장할 수 없는 항목 1건이 감지되었습니다.",
-          },
-        };
-      }
-      return { ok: true, data: null };
-    });
+          }
+        : null,
+    );
 
     render(<EditWorkspace />);
-    await user.click(screen.getByRole("button", { name: "개별 컷 저장" }));
+    await openExportSettings(user, "개별 컷 저장");
+    await startExportSettings(user);
 
     expect(await screen.findByText(/다음 키프레임 00:00:04\.000/)).toBeInTheDocument();
     expect(
@@ -417,5 +427,134 @@ describe("Phase 3 Cut Editing and Export", () => {
         }),
       );
     });
+  });
+
+  it("saves the chosen options and re-encodes every cut in precise mode without a compatibility check", async () => {
+    const user = userEvent.setup();
+    openDialogMock.mockResolvedValue("C:\\exports");
+    mockCommands((cmd) => (cmd === "start_export_job" ? EXPORT_JOB : null));
+
+    render(<EditWorkspace />);
+    await openExportSettings(user, "개별 컷 저장");
+    await user.selectOptions(screen.getByLabelText("저장 방식"), "reencode_mkv");
+    await user.selectOptions(screen.getByLabelText("비디오 코덱"), "av1");
+    await user.selectOptions(screen.getByLabelText("인코더"), "nvenc");
+
+    // 품질값의 범위와 저장된 값은 코덱마다 다르다. 범위를 벗어나면 저장을 시작하지 않는다.
+    const quality = screen.getByLabelText(/^품질값/);
+    expect(quality).toHaveValue(32);
+    await user.clear(quality);
+    await user.type(quality, "51");
+    await startExportSettings(user);
+    expect(calledCommands()).not.toContain("save_export_settings");
+    await user.clear(quality);
+    await user.type(quality, "40");
+
+    const pattern = screen.getByLabelText(/^파일명 패턴/);
+    await user.clear(pattern);
+    await user.type(pattern, "컷_{{순번}");
+    await startExportSettings(user);
+
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        "start_export_job",
+        expect.objectContaining({
+          request: expect.objectContaining({
+            mode: "individual_cuts",
+            allowReencode: true,
+          }),
+        }),
+      );
+    });
+    expect(invokeMock).toHaveBeenCalledWith("save_export_settings", {
+      export: {
+        ...EXPORT_CONFIG,
+        mode: "reencode_mkv",
+        codec: "av1",
+        encoder: "nvenc",
+        av1Quality: 40,
+        fileNamePattern: "컷_{순번}",
+      },
+    });
+    expect(calledCommands()).not.toContain("check_export_compatibility");
+  });
+
+  it("does not start the export when the options cannot be saved", async () => {
+    const user = userEvent.setup();
+    render(<EditWorkspace />);
+    await openExportSettings(user, "병합 저장");
+    expect(screen.queryByLabelText(/^파일명 패턴/)).not.toBeInTheDocument();
+
+    invokeMock.mockResolvedValue({
+      ok: false,
+      error: { code: "CONFIG_SAVE_FAILED", message: "설정 파일 쓰기 실패" },
+    });
+    await startExportSettings(user);
+    expect(await screen.findByText("설정 파일 쓰기 실패")).toBeInTheDocument();
+    expect(openDialogMock).not.toHaveBeenCalled();
+  });
+
+  it("sends only a merged file to STT and keeps the cuts on the timeline", async () => {
+    const user = userEvent.setup();
+    const merged: MediaMetadata = {
+      ...CLIP_A,
+      id: "media-merged",
+      path: "C:\\exports\\intro_merged.mkv",
+      fileName: "intro_merged.mkv",
+    };
+    mockCommands((cmd) =>
+      cmd === "load_media_files" ? { loaded: [merged], failures: [] } : null,
+    );
+    render(<EditWorkspace />);
+    const complete = (payload: ExportCompletedEvent) =>
+      act(() => exportCompletedListener?.({ payload }));
+    await waitFor(() => expect(exportCompletedListener).not.toBeNull());
+
+    complete({
+      mode: "individual_cuts",
+      encodingMode: "reencode_mkv",
+      outputPaths: ["C:\\exports\\intro_cut_001.mkv"],
+      usedReencode: true,
+      fallbackNotice: "NVIDIA NVENC 인코더로 저장하지 못해 소프트웨어 인코더로 저장했습니다.",
+    });
+    expect(screen.getByText(/NVIDIA NVENC 인코더로 저장하지 못해/)).toBeInTheDocument();
+    const sendButton = { name: "STT 자막 생성으로 보내기" };
+    expect(screen.queryByRole("button", sendButton)).not.toBeInTheDocument();
+
+    complete({
+      mode: "merge",
+      encodingMode: "lossless",
+      outputPaths: [merged.path],
+      usedReencode: false,
+    });
+    const clips = useTimelineStore.getState().clips;
+    await user.click(screen.getByRole("button", sendButton));
+
+    await waitFor(() =>
+      expect(useAppStore.getState().activeWorkspace).toBe("stt"),
+    );
+    expect(useSttStore.getState().selectedMediaPath).toBe(merged.path);
+    expect(useMediaStore.getState().activeMediaId).toBe(merged.id);
+    expect(useTimelineStore.getState().clips).toEqual(clips);
+    expect(calledCommands()).not.toContain("start_stt_job");
+  });
+
+  it("requests the timeline strip again only when it was cancelled", async () => {
+    let failure = "STRIP_CANCELLED";
+    invokeMock.mockImplementation(async () => ({
+      ok: false,
+      error: { code: failure, message: "" },
+    }));
+    const { loadStrip } = useMediaStore.getState();
+    useMediaStore.setState({ strips: {}, loadingStripId: null });
+
+    await loadStrip(CLIP_A.id);
+    expect(useMediaStore.getState().strips).toEqual({});
+    failure = "STRIP_FAILED";
+    await loadStrip(CLIP_A.id);
+    expect(useMediaStore.getState().strips).toEqual({ [CLIP_A.id]: null });
+    await loadStrip(CLIP_A.id);
+    expect(invokeMock).toHaveBeenCalledTimes(2);
+    expect(useMediaStore.getState().loadingStripId).toBeNull();
   });
 });

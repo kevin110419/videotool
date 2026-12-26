@@ -7,7 +7,9 @@ pub mod stt;
 pub mod subtitle;
 pub mod translate;
 
-use crate::config::{load_or_init_config, update_stt_config, update_translate_config, AppConfig};
+use crate::config::{
+    load_or_init_config, update_export_config, update_stt_config, update_translate_config, AppConfig,
+};
 use crate::AppState;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -140,6 +142,21 @@ pub fn save_translate_settings(
     state: State<'_, AppState>,
 ) -> IpcResponse<AppBootstrap> {
     match update_translate_config(&state.paths.config_file, translate) {
+        Ok(saved) => {
+            *state.config.lock().expect("config mutex poisoned") = saved;
+            get_app_bootstrap(state)
+        }
+        Err(err) => IpcResponse::err("CONFIG_SAVE_FAILED", err.to_string(), None),
+    }
+}
+
+/// 영상 저장 설정 창에서 정한 항목을 config.toml에 저장한다.
+#[tauri::command]
+pub fn save_export_settings(
+    export: Map<String, Value>,
+    state: State<'_, AppState>,
+) -> IpcResponse<AppBootstrap> {
+    match update_export_config(&state.paths.config_file, export) {
         Ok(saved) => {
             *state.config.lock().expect("config mutex poisoned") = saved;
             get_app_bootstrap(state)

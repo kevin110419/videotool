@@ -1,10 +1,13 @@
 import { useId } from "react";
+import { useAppStore } from "../stores/appStore";
 import { useTimelineStore } from "../stores/timelineStore";
+import { describeReencode } from "./ExportSettingsDialog";
 import { useModalDialog } from "./useModalDialog";
 
 export function ExportConfirmDialog() {
   const titleId = useId();
   const pending = useTimelineStore((s) => s.pendingReencodeConfirm);
+  const options = useAppStore((s) => s.bootstrap?.config.export);
   const dialogRef = useModalDialog(pending !== null);
   const confirmReencodeExport = useTimelineStore(
     (s) => s.confirmReencodeExport,
@@ -79,13 +82,7 @@ export function ExportConfirmDialog() {
           </div>
 
           <div className="rounded-lg border border-blue-900/70 bg-blue-950/30 px-3 py-2.5 text-xs text-blue-200">
-            정밀 재인코딩 기본 프리셋: MKV 컨테이너 · H.264 (libx264, CRF 21,
-            fast, yuv420p) · Opus 96k · 출력 파일명:{" "}
-            <span className="font-mono">
-              {pending.mode === "merge"
-                ? "{첫번째원본명}_merged.mkv"
-                : "{원본명}_cut_{순번}.mkv"}
-            </span>
+            재인코딩 설정: {options && describeReencode(options)}
             {pending.mode === "individual_cuts" &&
               " · 위 목록의 클립만 재인코딩하고 나머지는 무손실로 저장합니다."}
           </div>

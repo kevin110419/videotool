@@ -53,6 +53,11 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
   const toggleLoop = useMediaStore((s) => s.toggleLoop);
   const stepFrame = useMediaStore((s) => s.stepFrame);
   const requestProxy = useMediaStore((s) => s.requestProxy);
+  const strip = useMediaStore((s) => (media ? s.strips[media.id] : null));
+  const stripLoading = useMediaStore(
+    (s) => media !== null && s.loadingStripId === media.id,
+  );
+  const loadStrip = useMediaStore((s) => s.loadStrip);
   const job = useJobStore((s) => s.job);
   const timelineClips = useTimelineStore((s) => s.clips);
   const selectedClipId = useTimelineStore((s) => s.selectedClipId);
@@ -129,6 +134,12 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
   const loopEndSec = hasMarks
     ? (activeMarkOut ?? durationSec)
     : (selectedOverlay?.endSec ?? durationSec);
+
+  useEffect(() => {
+    if (media) {
+      void loadStrip(media.id);
+    }
+  }, [loadStrip, media]);
 
   useEffect(() => {
     setDecodeError(null);
@@ -412,7 +423,7 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="relative aspect-video max-h-[calc((100dvh-29.5rem)*0.55)] w-full overflow-hidden rounded-lg border border-zinc-800 bg-black">
+      <div className="relative aspect-video max-h-[calc((100dvh-33rem)*0.55)] w-full overflow-hidden rounded-lg border border-zinc-800 bg-black">
         {media && streamUrl ? (
           <video
             key={media.streamKey}
@@ -662,6 +673,8 @@ export function VideoPlayer({ media }: VideoPlayerProps) {
         fps={effectiveFps}
         fileName={media?.fileName}
         keyframeTimestampsSec={media?.keyframeTimestampsSec ?? []}
+        strip={strip}
+        stripLoading={stripLoading}
         markInSec={activeMarkIn}
         markOutSec={activeMarkOut}
         clipOverlays={clipOverlays}

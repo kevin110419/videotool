@@ -1,3 +1,5 @@
+import type { EncodingMode } from "./media";
+
 export type WorkspaceId = "edit" | "stt" | "translate";
 
 export interface IpcError {
@@ -11,6 +13,18 @@ export type IpcResponse<T> =
   | { ok: false; error: IpcError };
 
 export type TranslateStyle = "conversational" | "formal" | "literal";
+
+/** 영상 저장 옵션 */
+export interface ExportConfig {
+  mode: EncodingMode;
+  codec: "h264" | "av1";
+  encoder: "software" | "nvenc" | "amf" | "qsv";
+  rateControl: "quality" | "bitrate";
+  h264Quality: number;
+  av1Quality: number;
+  bitrateMbps: number;
+  fileNamePattern: string;
+}
 
 export interface AppConfig {
   schemaVersion: number;
@@ -47,6 +61,7 @@ export interface AppConfig {
     /** 0이면 제한하지 않는다. */
     maxLineChars: number;
   };
+  export: ExportConfig;
   runtime?: {
     manifestUrl?: string;
     backend?: string;

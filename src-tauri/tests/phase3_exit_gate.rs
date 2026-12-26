@@ -5,6 +5,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
+use videotool_lib::config::ExportConfig;
 use videotool_lib::jobs::{
     JobEventSink, JobKind, JobRunner, JobSnapshot, JobStatus, NoopEventSink,
 };
@@ -167,6 +168,7 @@ async fn real_single_cut_individual_and_multi_clip_lossless_merge_verified_by_ff
                     ExportMode::IndividualCuts,
                     &out_ind,
                     false,
+                    &ExportConfig::default(),
                 )
                 .await?;
                 *slot_clone.lock().unwrap() = Some(completed);
@@ -213,6 +215,7 @@ async fn real_single_cut_individual_and_multi_clip_lossless_merge_verified_by_ff
                     ExportMode::Merge,
                     &out_merge,
                     false,
+                    &ExportConfig::default(),
                 )
                 .await?;
                 *merge_slot_clone.lock().unwrap() = Some(completed);
@@ -328,6 +331,7 @@ async fn real_incompatible_streams_detected_and_reencoded_with_preset_01_mkv() {
                     ExportMode::Merge,
                     &out_dir_clone,
                     true,
+                    &ExportConfig::default(),
                 )
                 .await?;
                 *slot_clone.lock().unwrap() = Some(completed);
@@ -435,9 +439,11 @@ async fn run_export(
     let handle = runner
         .start_job("컷 저장", JobKind::General, Arc::new(NoopEventSink), move |ctx| {
             Box::pin(async move {
-                let completed =
-                    run_export_with_job(&ctx, &ffmpeg, &clips, mode, &out_dir, use_reencode)
-                        .await?;
+                let options = ExportConfig::default();
+                let completed = run_export_with_job(
+                    &ctx, &ffmpeg, &clips, mode, &out_dir, use_reencode, &options,
+                )
+                .await?;
                 *outputs_slot.lock().unwrap() = completed.output_paths;
                 Ok(())
             })
@@ -642,6 +648,7 @@ async fn cancel_export_terminates_ffmpeg_and_cleans_partial_temp_files() {
                     ExportMode::Merge,
                     &out_dir_clone,
                     true,
+                    &ExportConfig::default(),
                 )
                 .await?;
                 Ok(())

@@ -1,11 +1,14 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type PointerEvent,
 } from "react";
+import { buildMediaStreamUrl } from "../services/media";
+import type { TimelineStrip } from "../types/media";
 import type { SubtitleSegment } from "../types/subtitle";
 import {
   computeFrameStepTime,
@@ -18,6 +21,7 @@ import {
   moveView,
   resolveView,
   revealTime,
+  waveformColumns,
   zoomView,
   type TimelineView,
 } from "../utils/timelineView";
@@ -35,6 +39,8 @@ export interface TimelineCanvasProps {
   fps: number;
   fileName?: string;
   keyframeTimestampsSec: number[];
+  strip?: TimelineStrip | null;
+  stripLoading?: boolean;
   markInSec?: number | null;
   markOutSec?: number | null;
   clipOverlays?: TimelineCanvasClipOverlay[];
@@ -46,16 +52,19 @@ export interface TimelineCanvasProps {
   onSeek: (timeSec: number) => void;
 }
 
-const TIMELINE_HEIGHT = 124;
+const TIMELINE_HEIGHT = 156;
 const RULER_HEIGHT = 30;
 const VIDEO_TRACK_TOP = 38;
 const VIDEO_TRACK_HEIGHT = 38;
-const SUBTITLE_TRACK_TOP = 82;
+const WAVEFORM_TRACK_TOP = 80;
+const WAVEFORM_TRACK_HEIGHT = 30;
+const SUBTITLE_TRACK_TOP = 114;
 const SUBTITLE_TRACK_HEIGHT = 32;
 const HORIZONTAL_PADDING = 12;
 const FINE_SCRUB_RATIO = 0.1;
 const BUTTON_ZOOM_FACTOR = 0.5;
 const MAX_KEYFRAME_TICKS = 800;
+const MAX_PEAK = 128;
 
 export function TimelineCanvas({
   durationSec,
@@ -63,6 +72,8 @@ export function TimelineCanvas({
   fps,
   fileName,
   keyframeTimestampsSec,
+  strip = null,
+  stripLoading = false,
   markInSec = null,
   markOutSec = null,
   clipOverlays = [],
@@ -83,6 +94,37 @@ export function TimelineCanvas({
     lengthSec: viewLength,
     endSec: viewEnd,
   } = resolveView(view, durationSec);
+
+  const [thumbnails, setThumbnails] = useState<HTMLImageElement | null>(null);
+  const thumbnailsKey = strip?.thumbnailsKey;
+  useEffect(() => {
+    setThumbnails(null);
+    const url = thumbnailsKey ? buildMediaStreamUrl(thumbnailsKey) : "";
+    if (!url) {
+      return;
+    }
+    const image = new Image();
+    image.onload = () => setThumbnails(image);
+    image.src = url;
+    return () => {
+      image.onload = null;
+    };
+  }, [thumbnailsKey]);
+
+  // 재생 중 매 프레임 다시 계산하지 않도록 보이는 구간이 바뀔 때만 구한다.
+  const waveform = useMemo(
+    () =>
+      strip && viewLength > 0
+        ? waveformColumns(
+            strip.peaks,
+            strip.peaksPerSec,
+            viewStart,
+            viewLength,
+            Math.max(1, canvasWidth - HORIZONTAL_PADDING * 2),
+          )
+        : [],
+    [canvasWidth, strip, viewLength, viewStart],
+  );
 
   const pendingSeekRef = useRef<number | null>(null);
   const rafSeekRef = useRef<number | null>(null);
@@ -468,6 +510,32 @@ export function TimelineCanvas({
     ctx.rect(trackLeft, trackTop, trackWidth, height - trackTop);
     ctx.clip();
 
+    // 썸네일 스트립. 칸을 시간에 고정해 가로로 이동해도 그림이 바뀌지 않게 한다.
+    if (strip && thumbnails) {
+      const tileW = (strip.tileWidth / strip.tileHeight) * trackHeight;
+      const slotSec = (tileW / trackWidth) * viewLength;
+      const lastIndex = Math.ceil(durationSec / strip.intervalSec) - 1;
+      const firstSlot = Math.floor(viewStart / slotSec);
+      for (let slot = firstSlot; slot * slotSec < viewEnd; slot += 1) {
+        const centerSec = (slot + 0.5) * slotSec;
+        const index = Math.max(
+          0,
+          Math.min(lastIndex, Math.floor(centerSec / strip.intervalSec)),
+        );
+        ctx.drawImage(
+          thumbnails,
+          (index % strip.columns) * strip.tileWidth,
+          Math.floor(index / strip.columns) * strip.tileHeight,
+          strip.tileWidth,
+          strip.tileHeight,
+          toX(slot * slotSec),
+          trackTop,
+          tileW,
+          trackHeight,
+        );
+      }
+    }
+
     // 경과 구간 하이라이트
     const playheadSec = Math.max(0, Math.min(durationSec, currentTime));
     const playheadX = toVisibleX(playheadSec);
@@ -530,7 +598,9 @@ export function TimelineCanvas({
       ctx.beginPath();
       ctx.rect(trackLeft + 6, trackTop, Math.max(0, trackWidth - 12), trackHeight);
       ctx.clip();
-      ctx.fillStyle = "#cbd5e1";
+      ctx.shadowColor = "#000000";
+      ctx.shadowBlur = 4;
+      ctx.fillStyle = "#f1f5f9";
       ctx.font = "12px ui-sans-serif, system-ui, sans-serif";
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
@@ -553,6 +623,28 @@ export function TimelineCanvas({
         ctx.lineTo(kx, trackTop + trackHeight - 1);
         ctx.stroke();
       }
+    }
+
+    // 오디오 파형 레인
+    ctx.fillStyle = "#0f1a1c";
+    ctx.fillRect(trackLeft, WAVEFORM_TRACK_TOP, trackWidth, WAVEFORM_TRACK_HEIGHT);
+    const waveformMiddle = WAVEFORM_TRACK_TOP + WAVEFORM_TRACK_HEIGHT / 2;
+    if (strip && strip.peaks.length > 0) {
+      ctx.fillStyle = "#2dd4bf";
+      waveform.forEach((peak, column) => {
+        const barHeight = Math.max(1, (peak / MAX_PEAK) * WAVEFORM_TRACK_HEIGHT);
+        ctx.fillRect(trackLeft + column, waveformMiddle - barHeight / 2, 1, barHeight);
+      });
+    } else if (stripLoading || strip) {
+      ctx.fillStyle = "#71717a";
+      ctx.font = "11px ui-sans-serif, system-ui, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(
+        strip ? "오디오 없음" : "썸네일과 오디오 파형을 만드는 중...",
+        trackLeft + 8,
+        waveformMiddle,
+      );
     }
 
     // 자막 트랙 레인
@@ -699,10 +791,14 @@ export function TimelineCanvas({
     markInSec,
     markOutSec,
     selectedSubtitleId,
+    strip,
+    stripLoading,
     subtitleSegments,
+    thumbnails,
     viewEnd,
     viewLength,
     viewStart,
+    waveform,
   ]);
 
   const timecodeText = formatTimecode(currentTime, fps);

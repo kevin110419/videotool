@@ -18,7 +18,7 @@ flowchart TB
         ORCH["작업 스케줄러 / 파이프라인 오케스트레이터"]
         DLM["하드웨어 감지기 & 온디맨드 다운로드 매니저"]
         CV["장면 분석·분류 모듈 (CV + ONNX Runtime)"]
-        SUBE["자막 엔진 (SRT, 타임코드 동기화, 사전 적용)"]
+        SUBE["자막 엔진 (SRT, 사전 적용)"]
         DB["SQLite (프로젝트·사전·캐시·매니페스트)"]
     end
 
@@ -69,9 +69,10 @@ flowchart TB
 |---|---|---|
 | **미디어 코어** | **FFmpeg / FFprobe** | 미디어 메타데이터·키프레임 조회, 오디오 추출(16kHz mono PCM/WAV), 프레임 샘플링, 오디오 파형 피크 추출, 자르기·병합 실행. |
 | **무손실 고속 모드** | FFmpeg `-c copy` + `concat` demuxer | 키프레임에서 시작하는 컷의 무손실 스트림 복사 및 동일 포맷 클립 고속 병합. |
-| **정밀 재인코딩 모드** | FFmpeg `libx264` / `libx265` + 선택적 HW 인코더(`h264_nvenc`, `h264_amf`, `h264_vaapi`, `h264_qsv`) | 프레임 정확도 절단 및 이종 코덱/해상도 클립 병합. |
+| **정밀 재인코딩 모드** | FFmpeg `libx264` / `libsvtav1` + 선택적 HW 인코더(`h264_nvenc`, `av1_nvenc`, `h264_amf`, `av1_amf`, `h264_qsv`, `av1_qsv`) | 프레임 정확도 절단 및 이종 코덱/해상도 클립 병합. HW 인코더가 실패하면 같은 코덱의 소프트웨어 인코더로 전환한다. |
+| **썸네일·파형 생성** | FFmpeg `-skip_frame nokey` + `tile`, 8kHz mono PCM | 키프레임만 디코딩한 썸네일을 이미지 한 장으로 모으고, 초당 50개의 오디오 피크를 계산한다. 작업 실행기와 분리된 전용 실행기를 사용해 다른 작업을 막지 않는다. |
 
-> **배포 및 라이선스 고려사항**: 초기 설치 패키지에는 FFmpeg/FFprobe를 번들링하지 않고 미디어 기능 최초 실행 시 OS/아키텍처별 공식 빌드(`BtbN/FFmpeg-Builds`)를 온디맨드 다운로드·SHA-256 검증하여 `runtimes/ffmpeg/`에 배치한다(`VIDEOTOOL_FFMPEG_DIR` 및 `config.toml` `[media].ffmpeg_dir`로 사용자 경로 오버라이드 가능). GPL 인코더(`libx264`/`libx265`)가 포함된 빌드는 앱과 분리된 외부 독립 실행 바이너리로만 호출하고 라이선스 고지를 준수한다.
+> **배포 및 라이선스 고려사항**: 초기 설치 패키지에는 FFmpeg/FFprobe를 번들링하지 않고 미디어 기능 최초 실행 시 OS/아키텍처별 공식 빌드(`BtbN/FFmpeg-Builds`)를 온디맨드 다운로드·SHA-256 검증하여 `runtimes/ffmpeg/`에 배치한다(`VIDEOTOOL_FFMPEG_DIR` 및 `config.toml` `[media].ffmpeg_dir`로 사용자 경로 오버라이드 가능). GPL 인코더(`libx264`)가 포함된 빌드는 앱과 분리된 외부 독립 실행 바이너리로만 호출하고 라이선스 고지를 준수한다.
 
 ### 2.4 동영상 분류 및 특정 장면 자동 인식 엔진
 컴퓨터 비전(규칙·신호 기반 분석)과 로컬 경량 AI 모델을 결합한 하이브리드 파이프라인으로 구성한다.
@@ -157,7 +158,7 @@ flowchart TB
 | 구분 | 기술 | 용도 |
 |---|---|---|
 | **로컬 DB** | **SQLite (`rusqlite`, bundled)** | 프로젝트 이력, 컷 후보 캐시, 사용자 사전 프로파일 및 용어 데이터, 설치된 런타임/모델 인벤토리 관리. |
-| **자막 파싱/생성** | **Rust 자체 자막 모듈** | SRT 파싱·직렬화, 타임코드 산술 연산, 컷 편집 구간 기준 자막 자동 분할·오프셋 재계산. |
+| **자막 파싱/생성** | **Rust 자체 자막 모듈** | SRT 파싱·직렬화, 타임코드 산술 연산. |
 | **프로젝트 파일** | **JSON (`serde_json`, 형식 버전 포함)** | 원본 파일 경로, 컷 목록, 자막 트랙(세그먼트별 원문·번역문, 번역문의 언어) 저장. 임시 파일에 쓴 뒤 교체하여 저장 중 종료되어도 기존 파일을 유지한다. |
 | **설정 파일** | **JSON / TOML** | 앱 전역 설정, 장면 탐지 프리셋, 사용자 사전 Import/Export(JSON, CSV via `csv` 크레이트). |
 
@@ -180,7 +181,7 @@ videotool/
 │   │   ├── vision/             # 동영상 분류, CV 레이아웃 분석, ONNX 추론, 컷 후보 생성
 │   │   ├── stt/                # Silero VAD + whisper.cpp 오케스트레이션
 │   │   ├── translate/          # llama.cpp 서버 관리, 청킹 번역, 검증
-│   │   ├── subtitle/           # SRT 파서·포맷터, 타임코드 동기화, 사전 적용기
+│   │   ├── subtitle/           # SRT 파서·포맷터, 사전 적용기
 │   │   ├── dictionary/         # 사용자 사전 CRUD 및 패턴 매칭 엔진
 │   │   ├── runtime/            # GPU 감지, 온디맨드 다운로더, 백엔드/폴백 관리자
 │   │   ├── jobs/               # 비동기 작업 큐 및 취소 관리
@@ -202,7 +203,7 @@ videotool/
 ├── db/
 │   └── videotool.sqlite        # 프로젝트, 사용자 사전, 다운로드 인벤토리
 ├── config/
-│   ├── config.toml             # 앱 설정, STT 모델·언어·파라미터, 선택된 백엔드와 GPU
+│   ├── config.toml             # 앱 설정, STT·번역·영상 저장 옵션, 선택된 백엔드와 GPU
 │   └── presets/                # 사용자 정의 추가 프리셋
 ├── runtimes/
 │   ├── ffmpeg/                 # 온디맨드 다운로드된 FFmpeg / FFprobe 바이너리
@@ -228,7 +229,7 @@ videotool/
 | **설치 패키지** | Tauri Bundler — Windows: `NSIS`(user·admin), Linux: `AppImage`/`.deb` | Windows user 버전은 관리자 권한 없이 현재 사용자의 `%LOCALAPPDATA%\videotool`에, admin 버전은 관리자 권한으로 모든 사용자용 `C:\Program Files\videotool`에 기본 설치. 기본 설치 파일에는 경량 UI·Rust 코어만 포함하여 초기 다운로드 크기 최소화. |
 | **Linux 자동 빌드** | GitHub Actions `.github/workflows/linux-build.yml` (`ubuntu-24.04`) | `main`에 앱 소스 변경이 푸시되면 `.deb`와 `AppImage`를 빌드해 실행 결과의 아티팩트로 보관한다. 테스트는 실행하지 않는다. |
 | **앱 업데이트 (`추가`, `F-12-1`)** | **Tauri v2 `tauri-plugin-updater` + `tauri-plugin-process`** | 정적 JSON 엔드포인트(`latest.json`) 기반 버전 확인, Ed25519(minisign) 서명 검증, Windows `NSIS` 및 Linux `AppImage` 인앱 업그레이드·재시작 지원(`.deb` 환경은 릴리즈 다운로드 안내 폴백). |
-| **단위 / 통합 테스트** | Rust `cargo test`, Frontend `Vitest` + `Testing Library` | 타임코드 동기화, SRT 파싱, 사용자 사전 치환, 컷 후보 시간축 병합, FFmpeg 명령 생성, JSON 청크 파싱 검증. |
+| **단위 / 통합 테스트** | Rust `cargo test`, Frontend `Vitest` + `Testing Library` | SRT 파싱, 사용자 사전 치환, 컷 후보 시간축 병합, FFmpeg 명령 생성, JSON 청크 파싱 검증. |
 | **E2E / 회귀 테스트** | 합성 테스트 영상(3분할 레이아웃·음성 포함 샘플) 기반 자동 파이프라인 테스트 | 자르기/병합 프레임 정합성, 3분할 장면 탐지 재현율, STT→사전→번역 파이프라인 회귀 검증. |
 
 ---

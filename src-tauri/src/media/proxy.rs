@@ -181,17 +181,25 @@ pub fn compute_proxy_cache_path(
     modified_epoch_ms: u128,
     plan: ProxyPlan,
 ) -> PathBuf {
-    let key_input = format!(
-        "{}|{}|{}|{}",
-        source_path.to_string_lossy(),
-        file_size_bytes,
-        modified_epoch_ms,
-        plan.cache_tag()
-    );
-    let hash = fnv1a_64(key_input.as_bytes());
+    let tag = plan.cache_tag();
+    let key = source_cache_key(source_path, file_size_bytes, modified_epoch_ms, tag);
     cache_dir
         .join("proxies")
-        .join(format!("proxy_{hash:016x}_{}.mp4", plan.cache_tag()))
+        .join(format!("proxy_{key}_{tag}.mp4"))
+}
+
+/// 원본이 바뀌면 달라지는 캐시 파일 이름
+pub(super) fn source_cache_key(
+    source_path: &Path,
+    file_size_bytes: u64,
+    modified_epoch_ms: u128,
+    tag: &str,
+) -> String {
+    let key_input = format!(
+        "{}|{file_size_bytes}|{modified_epoch_ms}|{tag}",
+        source_path.to_string_lossy(),
+    );
+    format!("{:016x}", fnv1a_64(key_input.as_bytes()))
 }
 
 pub fn parse_ffmpeg_progress_sec(line: &str) -> Option<f64> {

@@ -45,6 +45,28 @@ export function moveView(
   return { startSec: next.startSec, lengthSec: next.lengthSec };
 }
 
+/** 보이는 구간을 columns개의 세로줄로 나누고 줄마다 가장 큰 음량을 고른다. */
+export function waveformColumns(
+  peaks: readonly number[],
+  peaksPerSec: number,
+  startSec: number,
+  lengthSec: number,
+  columns: number,
+): number[] {
+  const peaksPerColumn = (lengthSec / columns) * peaksPerSec;
+  return Array.from({ length: columns }, (_, column) => {
+    const from = Math.floor(startSec * peaksPerSec + column * peaksPerColumn);
+    const to = Math.floor(
+      startSec * peaksPerSec + (column + 1) * peaksPerColumn,
+    );
+    let max = peaks[from] ?? 0;
+    for (let i = from + 1; i < to && i < peaks.length; i += 1) {
+      max = Math.max(max, peaks[i]);
+    }
+    return max;
+  });
+}
+
 /** 재생 위치가 화면 밖으로 나가면 보이는 구간을 옮긴다. 드래그 중에는 벗어난 만큼만 옮긴다. */
 export function revealTime(
   view: TimelineView,

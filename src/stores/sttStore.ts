@@ -19,6 +19,8 @@ export interface SttStoreState {
   error: string | null;
   pickVideoFile: () => Promise<void>;
   selectMediaPath: (path: string, fileName?: string) => void;
+  /** 병합 저장한 파일을 STT 입력으로 지정하고 STT 탭으로 이동한다. */
+  sendMergedFile: (path: string) => Promise<void>;
   runStt: () => Promise<void>;
   handleSttCompleted: (result: SttRunResult) => void;
   clearError: () => void;
@@ -66,6 +68,18 @@ export const useSttStore = create<SttStoreState>()(
         state.selectedFileName = fileName ?? extractFileName(path);
         state.error = null;
       }),
+
+    sendMergedFile: async (path) => {
+      // 편집 중인 타임라인에는 병합 파일을 컷으로 추가하지 않는다.
+      await useMediaStore.getState().loadPaths([path], false);
+      const { items, activeMediaId } = useMediaStore.getState();
+      const loaded = items.find(
+        (item) =>
+          item.id === activeMediaId && item.fileName === extractFileName(path),
+      );
+      get().selectMediaPath(loaded?.path ?? path);
+      useAppStore.getState().setActiveWorkspace("stt");
+    },
 
     runStt: async () => {
       if (!isTauriRuntime()) {
