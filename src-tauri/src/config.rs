@@ -1,3 +1,4 @@
+use crate::media::export::{EncodingMode, RateControl, VideoCodec, VideoEncoder};
 use crate::paths::write_atomic;
 use crate::runtime::hardware::BackendKind;
 use crate::runtime::manifest::{
@@ -9,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Map;
 use std::fs;
 use std::io::ErrorKind;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use toml::Value;
@@ -45,6 +47,10 @@ const WHISPER_LANGUAGES: [&str; 14] = [
 // PRESET-09 확정: 한 줄 권장 최대 글자 수의 허용 범위 (0은 제한 없음)
 const TRANSLATE_MAX_LINE_CHARS_MIN: u32 = 10;
 const TRANSLATE_MAX_LINE_CHARS_MAX: u32 = 60;
+// PRESET-10 확정: 재인코딩 품질값과 평균 비트레이트의 허용 범위
+const EXPORT_H264_QUALITY: RangeInclusive<u32> = 16..=30;
+const EXPORT_AV1_QUALITY: RangeInclusive<u32> = 22..=50;
+const EXPORT_BITRATE_MBPS: RangeInclusive<u32> = 1..=100;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -192,6 +198,36 @@ impl Default for TranslateConfig {
     }
 }
 
+/// PRESET-10 확정: 영상 저장 옵션
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportConfig {
+    pub mode: EncodingMode,
+    pub codec: VideoCodec,
+    pub encoder: VideoEncoder,
+    pub rate_control: RateControl,
+    pub h264_quality: u32,
+    pub av1_quality: u32,
+    pub bitrate_mbps: u32,
+    /// 개별 컷 파일명 패턴 (확장자 제외)
+    pub file_name_pattern: String,
+}
+
+impl Default for ExportConfig {
+    fn default() -> Self {
+        Self {
+            mode: EncodingMode::Lossless,
+            codec: VideoCodec::H264,
+            encoder: VideoEncoder::Software,
+            rate_control: RateControl::Quality,
+            h264_quality: 21,
+            av1_quality: 32,
+            bitrate_mbps: 10,
+            file_name_pattern: "{원본명}_cut_{순번}".to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MediaConfig {
@@ -220,6 +256,7 @@ pub struct AppConfig {
     pub vad: VadConfig,
     pub whisper: WhisperConfig,
     pub translate: TranslateConfig,
+    pub export: ExportConfig,
     pub runtime: RuntimeConfig,
 }
 
@@ -232,6 +269,7 @@ impl Default for AppConfig {
             vad: VadConfig::default(),
             whisper: WhisperConfig::default(),
             translate: TranslateConfig::default(),
+            export: ExportConfig::default(),
             runtime: RuntimeConfig::default(),
         }
     }
@@ -560,7 +598,7 @@ fn parse_and_validate(root: &toml::map::Map<String, Value>) -> (AppConfig, Vec<S
         notes.push("[whisper] 섹션이 누락되어 기본값으로 복구했습니다.".to_string());
     }
 
-    // [translate]와 [runtime] 섹션은 선택 항목으로 두어 기존 config.toml과 호환성을 유지한다.
+    // [translate], [export], [runtime] 섹션은 선택 항목으로 두어 기존 config.toml과 호환성을 유지한다.
     match root.get("translate").map(Value::as_table) {
         None => {}
         Some(None) => {
@@ -619,6 +657,48 @@ fn parse_and_validate(root: &toml::map::Map<String, Value>) -> (AppConfig, Vec<S
         }
     }
 
+    match root.get("export").map(Value::as_table) {
+        None => {}
+        Some(None) => {
+            notes.push("[export] 섹션 형식이 올바르지 않아 기본값으로 복구했습니다.".to_string());
+        }
+        Some(Some(table)) => {
+            let export = &mut config.export;
+            read_export_field(table, "mode", &mut export.mode, |_| true, &mut notes);
+            read_export_field(table, "codec", &mut export.codec, |_| true, &mut notes);
+            read_export_field(table, "encoder", &mut export.encoder, |_| true, &mut notes);
+            read_export_field(table, "rate_control", &mut export.rate_control, |_| true, &mut notes);
+            read_export_field(
+                table,
+                "h264_quality",
+                &mut export.h264_quality,
+                |v| EXPORT_H264_QUALITY.contains(v),
+                &mut notes,
+            );
+            read_export_field(
+                table,
+                "av1_quality",
+                &mut export.av1_quality,
+                |v| EXPORT_AV1_QUALITY.contains(v),
+                &mut notes,
+            );
+            read_export_field(
+                table,
+                "bitrate_mbps",
+                &mut export.bitrate_mbps,
+                |v| EXPORT_BITRATE_MBPS.contains(v),
+                &mut notes,
+            );
+            read_export_field(
+                table,
+                "file_name_pattern",
+                &mut export.file_name_pattern,
+                |v: &String| !v.trim().is_empty(),
+                &mut notes,
+            );
+        }
+    }
+
     if let Some(runtime_val) = root.get("runtime") {
         if let Some(runtime) = runtime_val.as_table() {
             if let Some(url_val) = runtime.get("manifest_url") {
@@ -661,6 +741,24 @@ fn parse_and_validate(root: &toml::map::Map<String, Value>) -> (AppConfig, Vec<S
     }
 
     (config, notes)
+}
+
+fn read_export_field<T: DeserializeOwned>(
+    table: &toml::map::Map<String, Value>,
+    key: &str,
+    slot: &mut T,
+    is_valid: impl Fn(&T) -> bool,
+    notes: &mut Vec<String>,
+) {
+    let Some(value) = table.get(key) else {
+        return;
+    };
+    match value.clone().try_into::<T>() {
+        Ok(parsed) if is_valid(&parsed) => *slot = parsed,
+        _ => notes.push(format!(
+            "export.{key} 값({value})을 사용할 수 없어 기본값으로 복구했습니다."
+        )),
+    }
 }
 
 fn is_valid_manifest_url(url: &str) -> bool {
@@ -712,6 +810,16 @@ pub fn update_translate_config(
     save_loaded_config(path, loaded)
 }
 
+/// 영상 저장 설정 창에서 정한 항목을 저장한다.
+pub fn update_export_config(
+    path: &Path,
+    export: Map<String, serde_json::Value>,
+) -> Result<ConfigLoadResult, ConfigError> {
+    let mut loaded = load_or_init_config(path)?;
+    loaded.config.export = merge_changes(&loaded.config.export, export)?;
+    save_loaded_config(path, loaded)
+}
+
 fn merge_changes<T: Serialize + DeserializeOwned>(
     current: &T,
     changes: Map<String, serde_json::Value>,
@@ -748,6 +856,10 @@ fn write_config_file(path: &Path, config: &AppConfig) -> Result<(), ConfigError>
         path: path.to_path_buf(),
         source,
     })
+}
+
+fn toml_value(value: &impl Serialize) -> String {
+    Value::try_from(value).map_or_else(|_| "\"\"".to_string(), |v| v.to_string())
 }
 
 pub fn render_config_toml(config: &AppConfig) -> String {
@@ -817,6 +929,24 @@ style = "{style}"
 # 한 줄 권장 최대 글자 수 (0 = 제한 없음, 10 ~ 60)
 max_line_chars = {max_line_chars}
 
+[export]
+# 영상 저장 방식: "lossless"(무손실) | "reencode_mkv"(정밀 재인코딩)
+mode = {export_mode}
+# 재인코딩 비디오 코덱: "h264" | "av1"
+codec = {export_codec}
+# 재인코딩 인코더: "software" | "nvenc"(NVIDIA) | "amf"(AMD) | "qsv"(Intel)
+encoder = {export_encoder}
+# 품질 지정 방식: "quality"(품질값) | "bitrate"(평균 비트레이트)
+rate_control = {export_rate_control}
+# H.264 품질값 (16 ~ 30, 낮을수록 고화질)
+h264_quality = {h264_quality}
+# AV1 품질값 (22 ~ 50, 낮을수록 고화질)
+av1_quality = {av1_quality}
+# 평균 비트레이트 (Mbps, 1 ~ 100)
+bitrate_mbps = {bitrate_mbps}
+# 개별 컷 파일명 패턴 (확장자 제외). 변수: {{원본명}}, {{순번}}, {{시작}}, {{종료}}
+file_name_pattern = {file_name_pattern}
+
 [runtime]
 # 원격 자산 카탈로그(manifest.json) URL 오버라이드 (비워두면 내장 카탈로그 사용)
 manifest_url = "{manifest_url}"
@@ -851,6 +981,14 @@ gpu = "{gpu}"
         styles = TranslateStyle::ALL.map(TranslateStyle::as_str).join(" | "),
         style = config.translate.style.as_str(),
         max_line_chars = config.translate.max_line_chars,
+        export_mode = toml_value(&config.export.mode),
+        export_codec = toml_value(&config.export.codec),
+        export_encoder = toml_value(&config.export.encoder),
+        export_rate_control = toml_value(&config.export.rate_control),
+        h264_quality = config.export.h264_quality,
+        av1_quality = config.export.av1_quality,
+        bitrate_mbps = config.export.bitrate_mbps,
+        file_name_pattern = toml_value(&config.export.file_name_pattern),
         manifest_url = config
             .runtime
             .manifest_url
@@ -1044,6 +1182,16 @@ entropy_threshold = 2.6
                 style: TranslateStyle::Literal,
                 max_line_chars: 42,
             };
+            config.export = ExportConfig {
+                mode: EncodingMode::ReencodeMkv,
+                codec: VideoCodec::Av1,
+                encoder: VideoEncoder::Nvenc,
+                rate_control: RateControl::Bitrate,
+                h264_quality: 16,
+                av1_quality: 50,
+                bitrate_mbps: 100,
+                file_name_pattern: r#"{시작}_"따옴표"\{원본명}"#.to_string(),
+            };
         })
         .expect("save config");
         let loaded = load_or_init_config(&path).expect("reload config");
@@ -1084,6 +1232,15 @@ entropy_threshold = 2.6
         assert_eq!(updated.config.translate.target_language, "zh-Hant");
         assert_eq!(updated.config.whisper.language, "ja");
 
+        let updated = update_export_config(
+            &path,
+            changes(serde_json::json!({ "codec": "h264", "h264Quality": 30 })),
+        )
+        .expect("update export");
+        assert_eq!(updated.config.export.codec, VideoCodec::H264);
+        assert_eq!(updated.config.export.h264_quality, 30);
+        assert_eq!(updated.config.export.encoder, VideoEncoder::Nvenc);
+
         // 허용 범위를 벗어난 값은 저장하지 않는다.
         let before = fs::read(&path).expect("read config");
         for vad in [
@@ -1102,6 +1259,10 @@ entropy_threshold = 2.6
             |config| config.whisper.model = "../model".to_string(),
             |config| config.translate.target_language = "xx".to_string(),
             |config| config.translate.max_line_chars = 5,
+            |config| config.export.h264_quality = 15,
+            |config| config.export.av1_quality = 51,
+            |config| config.export.bitrate_mbps = 0,
+            |config| config.export.file_name_pattern = " ".to_string(),
         ] {
             assert!(matches!(
                 update_config(&path, change),
@@ -1139,8 +1300,12 @@ entropy_threshold = 2.6
             ("[translate]\ntarget_language = \"zh\"\n[runtime]", "translate.target_language"),
             ("[translate]\nstyle = \"casual\"\n[runtime]", "translate.style"),
             ("[translate]\nmax_line_chars = 61\n[runtime]", "translate.max_line_chars"),
+            ("[export]\ncodec = \"h265\"\n[runtime]", "export.codec"),
+            ("[export]\nencoder = \"vaapi\"\n[runtime]", "export.encoder"),
+            ("[export]\nh264_quality = 31\n[runtime]", "export.h264_quality"),
+            ("[export]\nfile_name_pattern = 1\n[runtime]", "export.file_name_pattern"),
         ] {
-            let section = if invalid.starts_with("[translate]") {
+            let section = if invalid.ends_with("[runtime]") {
                 "[runtime]"
             } else {
                 invalid.lines().next().expect("section")

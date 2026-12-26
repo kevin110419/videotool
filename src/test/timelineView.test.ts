@@ -5,6 +5,7 @@ import {
   resolveView,
   revealTime,
   zoomView,
+  waveformColumns,
 } from "../utils/timelineView";
 
 const FOUR_HOURS = 14_400;
@@ -47,5 +48,20 @@ describe("timeline view", () => {
     expect(revealTime(view, 1_000, 151, true)?.startSec).toBe(101);
     expect(revealTime(view, 1_000, 90, true)?.startSec).toBe(90);
     expect(revealTime(null, 1_000, 151, false)).toBeNull();
+  });
+});
+
+describe("waveformColumns", () => {
+  // 1초에 4개, 10초 동안 0, 1, 2, ...
+  const peaks = Array.from({ length: 40 }, (_, i) => i);
+
+  it("keeps the loudest peak of each column in the visible range", () => {
+    expect(waveformColumns(peaks, 4, 0, 10, 5)).toEqual([7, 15, 23, 31, 39]);
+    expect(waveformColumns(peaks, 4, 5, 2, 2)).toEqual([23, 27]);
+  });
+
+  it("repeats a peak when zoomed in and is silent after the audio ends", () => {
+    expect(waveformColumns(peaks, 4, 1, 0.5, 4)).toEqual([4, 4, 5, 5]);
+    expect(waveformColumns(peaks, 4, 9, 2, 2)).toEqual([39, 0]);
   });
 });

@@ -166,14 +166,14 @@ describe("Phase 4 Subtitle Timeline, Overlay, Editing, and SRT I/O", () => {
       left: 0,
       top: 0,
       right: 624,
-      bottom: 124,
+      bottom: 156,
       width: 624,
-      height: 124,
+      height: 156,
       toJSON: () => ({}),
     });
 
-    fireEvent.pointerDown(slider, { clientX: 252, clientY: 96, pointerId: 1 });
-    fireEvent.pointerUp(slider, { clientX: 252, clientY: 96, pointerId: 1 });
+    fireEvent.pointerDown(slider, { clientX: 252, clientY: 128, pointerId: 1 });
+    fireEvent.pointerUp(slider, { clientX: 252, clientY: 128, pointerId: 1 });
 
     // 타임라인 클릭 → 리스트 뷰 선택 상태 및 재생 시각(6초) & 오버레이 양방향 동기화
     expect(screen.getByTestId("subtitle-row-1")).toHaveAttribute(

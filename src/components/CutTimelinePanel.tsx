@@ -1,23 +1,35 @@
 import { useEffect, useState } from "react";
+import { useAppStore } from "../stores/appStore";
 import { useJobStore } from "../stores/jobStore";
 import { useMediaStore } from "../stores/mediaStore";
+import { useSttStore } from "../stores/sttStore";
 import { useTimelineStore } from "../stores/timelineStore";
-import type { MediaMetadata, TimelineClip } from "../types/media";
+import type {
+  ExportMode,
+  MediaMetadata,
+  TimelineClip,
+} from "../types/media";
 import {
   formatDurationMs,
   formatTimecode,
   resolveEffectiveFps,
   splitFileNameExtension,
 } from "../utils/timecode";
+import { ExportSettingsDialog } from "./ExportSettingsDialog";
 import { isModalDialogOpen } from "./useModalDialog";
 
 interface CutTimelinePanelProps {
   activeMedia: MediaMetadata | null;
 }
 
+/** 컷 목록은 스크롤되므로 저장 결과와 오류가 나타나면 보이는 곳으로 옮긴다. */
+const revealNotice = (element: HTMLElement | null) =>
+  element?.scrollIntoView?.({ block: "nearest" });
+
 export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [exportMode, setExportMode] = useState<ExportMode | null>(null);
 
   const currentTime = useMediaStore((s) => s.currentTime);
   const selectMedia = useMediaStore((s) => s.selectMedia);
@@ -43,7 +55,8 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
   const deleteClip = useTimelineStore((s) => s.deleteClip);
   const reorderClip = useTimelineStore((s) => s.reorderClip);
   const moveClipBy = useTimelineStore((s) => s.moveClipBy);
-  const requestExport = useTimelineStore((s) => s.requestExport);
+  const reloadConfig = useAppStore((s) => s.reloadConfig);
+  const sendMergedFile = useSttStore((s) => s.sendMergedFile);
   const clearExportNotice = useTimelineStore((s) => s.clearExportNotice);
 
   const isJobRunning = useJobStore((s) => s.job?.status === "running");
@@ -125,6 +138,10 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
     setCurrentTime(clip.sourceStartSec);
   };
 
+  // 텍스트 편집기로 바꾼 저장 옵션이 창에 보이도록 설정 파일을 다시 읽는다.
+  const openExportSettings = (mode: ExportMode) =>
+    void reloadConfig().then(() => setExportMode(mode));
+
   const effectiveFps = activeMedia ? resolveEffectiveFps(activeMedia.fps) : 30;
   const exportDisabled =
     clips.length === 0 || isJobRunning || checkingCompatibility;
@@ -148,7 +165,7 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
           <button
             type="button"
             disabled={exportDisabled}
-            onClick={() => void requestExport("merge")}
+            onClick={() => openExportSettings("merge")}
             className="min-h-8 rounded-md border border-blue-700/80 bg-blue-950/70 px-3 py-1 text-xs font-medium text-blue-100 hover:bg-blue-900/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
           >
             {checkingCompatibility ? "호환성 검증 중..." : "병합 저장"}
@@ -156,13 +173,18 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
           <button
             type="button"
             disabled={exportDisabled}
-            onClick={() => void requestExport("individual_cuts")}
+            onClick={() => openExportSettings("individual_cuts")}
             className="min-h-8 rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1 text-xs font-medium text-zinc-100 hover:bg-zinc-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
           >
             개별 컷 저장
           </button>
         </div>
       </div>
+
+      <ExportSettingsDialog
+        mode={exportMode}
+        onClose={() => setExportMode(null)}
+      />
 
       {/* 컷 편집 툴바 */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-zinc-800/90 bg-zinc-900/70 px-3 py-2">
@@ -272,6 +294,7 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
       {/* 저장 오류 / 완료 안내 */}
       {exportError && (
         <div
+          ref={revealNotice}
           role="alert"
           className="flex items-center justify-between gap-2 rounded-md border border-red-800 bg-red-950/60 px-3 py-2 text-xs text-red-200"
         >
@@ -288,6 +311,7 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
 
       {lastExportResult && (
         <div
+          ref={revealNotice}
           role="status"
           aria-live="polite"
           className="flex items-start justify-between gap-2 rounded-md border border-emerald-800/80 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200"
@@ -307,6 +331,23 @@ export function CutTimelinePanel({ activeMedia }: CutTimelinePanelProps) {
                 </li>
               ))}
             </ul>
+            {lastExportResult.fallbackNotice && (
+              <p className="break-all text-amber-200">
+                {lastExportResult.fallbackNotice}
+              </p>
+            )}
+            {lastExportResult.mode === "merge" && (
+              <button
+                type="button"
+                disabled={isJobRunning}
+                onClick={() =>
+                  void sendMergedFile(lastExportResult.outputPaths[0])
+                }
+                className="min-h-7 rounded border border-emerald-600 bg-emerald-900/60 px-2.5 font-medium text-emerald-50 hover:bg-emerald-800/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                STT 자막 생성으로 보내기
+              </button>
+            )}
           </div>
           <button
             type="button"

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessesToUpdate, System};
 use tauri::http::{header, Method, StatusCode};
 use tempfile::TempDir;
+use videotool_lib::config::ExportConfig;
 use videotool_lib::jobs::{JobError, JobEventSink, JobKind, JobRunner, JobSnapshot, JobStatus};
 use videotool_lib::media::export::{
     check_stream_compatibility, resolve_export_clips, run_export_with_job, ExportCutClip,
@@ -659,6 +660,7 @@ async fn e2e_workflow1_video_edit_cut_merge_export_and_source_integrity() {
                     ExportMode::Merge,
                     &export_dir_c,
                     false,
+                    &ExportConfig::default(),
                 )
                 .await?;
                 *merge_slot_c.lock().expect("slot") = Some(res);
@@ -712,6 +714,7 @@ async fn e2e_workflow1_video_edit_cut_merge_export_and_source_integrity() {
                     ExportMode::Merge,
                     &export_dir_c2,
                     true,
+                    &ExportConfig::default(),
                 )
                 .await?;
                 *reencode_slot_c.lock().expect("slot") = Some(res);

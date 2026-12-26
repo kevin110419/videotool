@@ -82,6 +82,7 @@ pub fn mime_type_for_path(path: &Path) -> &'static str {
         "ts" | "m2ts" | "mts" => "video/mp2t",
         "ogv" | "ogg" => "video/ogg",
         "avi" => "video/x-msvideo",
+        "jpg" => "image/jpeg",
         _ => "application/octet-stream",
     }
 }
@@ -170,7 +171,8 @@ pub fn serve_media_request(
                     .body(Vec::new())
                     .expect("empty 200 response");
             }
-            if file_size <= MAX_RANGE_CHUNK_BYTES {
+            // 이미지는 이어서 요청하지 않으므로 한 번에 모두 보낸다.
+            if file_size <= MAX_RANGE_CHUNK_BYTES || mime.starts_with("image/") {
                 (StatusCode::OK, 0, file_size - 1)
             } else {
                 // Range 헤더 없는 대용량 파일 요청에서도 전체 파일 메모리 복사를 방지한다.

@@ -7,6 +7,7 @@ import {
   startExportJob,
 } from "../services/media";
 import { extractFileName } from "../services/subtitle";
+import { useAppStore } from "./appStore";
 import { useJobStore } from "./jobStore";
 import type {
   CompatibilityReport,
@@ -16,6 +17,7 @@ import type {
   MediaMetadata,
   TimelineClip,
 } from "../types/media";
+import type { ExportConfig } from "../types/ipc";
 import type { ProjectCut } from "../types/project";
 
 const MIN_CLIP_DURATION_SEC = 0.05;
@@ -62,6 +64,11 @@ export interface TimelineStoreState {
   deleteClip: (clipId: string) => void;
   reorderClip: (fromIndex: number, toIndex: number) => void;
   moveClipBy: (clipId: string, delta: -1 | 1) => void;
+  /** 저장 옵션을 설정 파일에 저장한 뒤 저장을 시작한다. */
+  exportWithSettings: (
+    mode: ExportMode,
+    settings: ExportConfig,
+  ) => Promise<void>;
   requestExport: (mode: ExportMode) => Promise<void>;
   confirmReencodeExport: () => Promise<void>;
   cancelReencodeExport: () => void;
@@ -354,6 +361,18 @@ export const useTimelineStore = create<TimelineStoreState>()(
       get().reorderClip(fromIndex, toIndex);
     },
 
+    exportWithSettings: async (mode, settings) => {
+      await useAppStore.getState().saveExportSettings(settings);
+      const { error } = useAppStore.getState();
+      if (error) {
+        set((state) => {
+          state.exportError = error;
+        });
+        return;
+      }
+      await get().requestExport(mode);
+    },
+
     requestExport: async (mode) => {
       if (!isTauriRuntime()) {
         set((state) => {
@@ -406,9 +425,14 @@ export const useTimelineStore = create<TimelineStoreState>()(
         state.checkingCompatibility = true;
       });
 
+      const precise =
+        useAppStore.getState().bootstrap?.config.export.mode === "reencode_mkv";
+
       try {
-        const report = await checkExportCompatibility(exportClips, mode);
-        if (!report.compatible) {
+        const report = precise
+          ? null
+          : await checkExportCompatibility(exportClips, mode);
+        if (report && !report.compatible) {
           set((state) => {
             state.pendingReencodeConfirm = {
               mode,
@@ -425,7 +449,7 @@ export const useTimelineStore = create<TimelineStoreState>()(
             clips: exportClips,
             mode,
             outputDir,
-            allowReencode: false,
+            allowReencode: precise,
           },
           (event) => useJobStore.getState().applySnapshot(event),
         );

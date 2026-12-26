@@ -14,6 +14,7 @@ import type {
   FfmpegStatus,
   LoadMediaResult,
   MediaMetadata,
+  TimelineStrip,
 } from "../types/media";
 
 export const MEDIA_PROTOCOL_NAME = "media";
@@ -105,6 +106,10 @@ export function removeMediaItem(mediaId: string): Promise<boolean> {
 
 export function probeMediaKeyframes(mediaId: string): Promise<MediaMetadata> {
   return invokeIpc<MediaMetadata>("probe_media_keyframes", { mediaId });
+}
+
+export function loadTimelineStrip(mediaId: string): Promise<TimelineStrip> {
+  return invokeIpc<TimelineStrip>("load_timeline_strip", { mediaId });
 }
 
 export function prepareMediaProxy(

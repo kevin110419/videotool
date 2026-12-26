@@ -1,8 +1,8 @@
 use crate::commands::jobs::{map_job_error, TauriJobEventSink};
 use crate::commands::IpcResponse;
-use crate::jobs::{JobEventSink, JobKind, JobSnapshot};
+use crate::jobs::{JobError, JobEventSink, JobKind, JobSnapshot};
 use crate::media::{
-    downloader, export, ffprobe, proxy, resolve_ffmpeg_tools, FfmpegTools, MediaError,
+    downloader, export, ffprobe, proxy, resolve_ffmpeg_tools, strip::TimelineStrip, FfmpegTools, MediaError,
     MediaMetadata, PlaybackStrategy, ProxyPlan,
 };
 use crate::paths::canonical_local_path;
@@ -253,6 +253,34 @@ pub async fn probe_media_keyframes(
     }
 }
 
+/// 타임라인에 표시할 썸네일과 파형을 반환한다. 다른 영상을 요청하면 이전 영상의 생성은 취소된다.
+#[tauri::command]
+pub async fn load_timeline_strip(
+    state: State<'_, AppState>,
+    media_id: String,
+) -> Result<IpcResponse<TimelineStrip>, ()> {
+    let Some(entry) = state.media_registry.get(&media_id) else {
+        return Ok(map_media_error(MediaError::MediaNotFound(media_id)));
+    };
+    let tools = match resolve_tools_from_state(&state) {
+        Ok(tools) => tools,
+        Err(err) => return Ok(map_media_error(err)),
+    };
+
+    let loaded = state
+        .strips
+        .load(&tools.ffmpeg, &state.paths.cache_dir, &entry)
+        .await;
+    Ok(match loaded {
+        Ok((thumbnails_path, strip)) => {
+            state.media_registry.set_thumbnails(&media_id, thumbnails_path);
+            IpcResponse::ok(strip)
+        }
+        Err(JobError::Cancelled) => IpcResponse::err("STRIP_CANCELLED", "취소되었습니다.", None),
+        Err(err) => IpcResponse::err("STRIP_FAILED", err.to_string(), None),
+    })
+}
+
 #[tauri::command]
 pub async fn prepare_media_proxy(
     state: State<'_, AppState>,
@@ -368,7 +396,11 @@ pub async fn start_export_job(
     };
 
     let compat = export::check_stream_compatibility(&resolved, request.mode);
-    let use_reencode = !compat.compatible;
+    let options = {
+        let cfg = state.config.lock().expect("config mutex poisoned");
+        cfg.config.export.clone()
+    };
+    let use_reencode = options.mode == export::EncodingMode::ReencodeMkv || !compat.compatible;
     if use_reencode && !request.allow_reencode {
         return Ok(IpcResponse::err(
             "EXPORT_INCOMPATIBLE_STREAMS",
@@ -400,6 +432,7 @@ pub async fn start_export_job(
                     mode,
                     &output_dir,
                     use_reencode,
+                    &options,
                 )
                 .await?;
                 let _ = app.emit(EXPORT_COMPLETED_EVENT, completed);

@@ -20,6 +20,7 @@ if (typeof HTMLCanvasElement !== "undefined") {
       restore: vi.fn(),
       rect: vi.fn(),
       clip: vi.fn(),
+      drawImage: vi.fn(),
       fillStyle: "",
       strokeStyle: "",
       lineWidth: 1,

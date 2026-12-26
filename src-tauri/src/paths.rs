@@ -99,7 +99,7 @@ impl AppPaths {
         Ok(jobs_dir.join(format!("trash-{}", Uuid::new_v4())))
     }
 
-    /// 다른 창이 없으면 이전 실행에서 남은 미리보기 변환 파일과 작업 임시 폴더를 비운다.
+    /// 다른 창이 없으면 이전 실행에서 남은 미리보기 변환 파일, 썸네일·파형, 작업 임시 폴더를 비운다.
     /// 반환한 파일은 앱이 실행되는 동안 쥐고 있어야 한다. 그동안 새로 켠 창은 캐시를 비우지 않는다.
     pub fn lock_and_clear_cache(&self) -> Option<File> {
         let lock = File::options()
@@ -113,11 +113,11 @@ impl AppPaths {
         Some(lock)
     }
 
-    /// 이 창의 잠금을 풀고, 다른 창이 없으면 미리보기 변환 파일과 작업 임시 폴더를 비운다.
+    /// 이 창의 잠금을 풀고, 다른 창이 없으면 미리보기 변환 파일, 썸네일·파형, 작업 임시 폴더를 비운다.
     pub fn clear_cache_if_unused(&self, lock: &File) {
         let _ = lock.unlock();
         if lock.try_lock().is_ok() {
-            for leftover in ["proxies", "jobs"] {
+            for leftover in ["proxies", "strips", "jobs"] {
                 let _ = fs::remove_dir_all(self.cache_dir.join(leftover));
             }
             let _ = lock.unlock();

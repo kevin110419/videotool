@@ -6,6 +6,7 @@ import {
   ensureFfmpegRuntime,
   listMediaItems,
   loadMediaFiles,
+  loadTimelineStrip,
   pickMediaFiles,
   prepareMediaProxy,
   probeMediaKeyframes,
@@ -17,6 +18,7 @@ import type {
   FfmpegStatus,
   MediaLoadFailure,
   MediaMetadata,
+  TimelineStrip,
 } from "../types/media";
 import { computeFrameStepTime } from "../utils/timecode";
 
@@ -36,6 +38,9 @@ export interface MediaStoreState {
   /** 대기 중인 파일을 불러온 뒤 타임라인에 새 컷으로 추가할지 여부 */
   pendingAddClips: boolean;
   probingKeyframesIds: Record<string, boolean>;
+  /** 타임라인의 썸네일과 파형. 만들지 못한 영상은 null이다. */
+  strips: Record<string, TimelineStrip | null>;
+  loadingStripId: string | null;
   proxyAttemptStage: Record<string, "initial" | "transcode">;
   error: string | null;
   failures: MediaLoadFailure[];
@@ -49,6 +54,7 @@ export interface MediaStoreState {
   removeMedia: (mediaId: string) => Promise<void>;
   applyMediaUpdate: (metadata: MediaMetadata) => void;
   probeKeyframes: (mediaId: string) => Promise<void>;
+  loadStrip: (mediaId: string) => Promise<void>;
   requestProxy: (
     mediaId: string,
     options?: { forceTranscode?: boolean },
@@ -77,6 +83,8 @@ export const useMediaStore = create<MediaStoreState>()(
     pendingLoadPaths: [],
     pendingAddClips: true,
     probingKeyframesIds: {},
+    strips: {},
+    loadingStripId: null,
     proxyAttemptStage: {},
     error: null,
     failures: [],
@@ -228,6 +236,8 @@ export const useMediaStore = create<MediaStoreState>()(
           state.failures = result.failures;
 
           for (const loadedItem of result.loaded) {
+            // 원본이 바뀌었을 수 있으므로 다시 요청한다. 그대로면 저장된 결과를 바로 받는다.
+            delete state.strips[loadedItem.id];
             const existingIdx = state.items.findIndex(
               (item) => item.id === loadedItem.id,
             );
@@ -333,6 +343,7 @@ export const useMediaStore = create<MediaStoreState>()(
       set((state) => {
         state.items = state.items.filter((item) => item.id !== mediaId);
         delete state.probingKeyframesIds[mediaId];
+        delete state.strips[mediaId];
         delete state.proxyAttemptStage[mediaId];
         if (state.activeMediaId === mediaId) {
           state.activeMediaId = state.items[0]?.id ?? null;
@@ -377,6 +388,37 @@ export const useMediaStore = create<MediaStoreState>()(
           delete state.probingKeyframesIds[mediaId];
         });
       }
+    },
+
+    loadStrip: async (mediaId) => {
+      if (
+        !isTauriRuntime() ||
+        mediaId in get().strips ||
+        get().loadingStripId === mediaId
+      ) {
+        return;
+      }
+
+      set((state) => {
+        state.loadingStripId = mediaId;
+      });
+      let strip: TimelineStrip | null | undefined = null;
+      try {
+        strip = await loadTimelineStrip(mediaId);
+      } catch (err) {
+        // 다른 영상을 선택해 취소되었으면 다시 선택할 때 요청한다.
+        if (err instanceof IpcClientError && err.code === "STRIP_CANCELLED") {
+          strip = undefined;
+        }
+      }
+      set((state) => {
+        if (strip !== undefined) {
+          state.strips[mediaId] = strip;
+        }
+        if (state.loadingStripId === mediaId) {
+          state.loadingStripId = null;
+        }
+      });
     },
 
     requestProxy: async (mediaId, options) => {

@@ -3,6 +3,7 @@ pub mod export;
 pub mod ffprobe;
 pub mod protocol;
 pub mod proxy;
+pub mod strip;
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -122,6 +123,7 @@ pub struct RegisteredMedia {
     pub source_path: PathBuf,
     pub modified_epoch_ms: u128,
     pub proxy_path: Option<PathBuf>,
+    pub thumbnails_path: Option<PathBuf>,
     pub metadata: MediaMetadata,
 }
 
@@ -189,6 +191,7 @@ impl MediaRegistry {
                 source_path,
                 modified_epoch_ms,
                 proxy_path: None,
+                thumbnails_path: None,
                 metadata: metadata.clone(),
             },
         );
@@ -245,10 +248,19 @@ impl MediaRegistry {
         Some(entry.metadata.clone())
     }
 
+    pub fn set_thumbnails(&self, id: &str, thumbnails_path: PathBuf) {
+        let mut guard = self.inner.write().expect("media registry poisoned");
+        if let Some(entry) = guard.get_mut(id) {
+            entry.thumbnails_path = Some(thumbnails_path);
+        }
+    }
+
     pub fn resolve_stream_path(&self, stream_key: &str) -> Option<PathBuf> {
         let guard = self.inner.read().expect("media registry poisoned");
         if let Some(id) = stream_key.strip_prefix("proxy-") {
             guard.get(id).and_then(|entry| entry.proxy_path.clone())
+        } else if let Some(id) = stream_key.strip_prefix("thumbs-") {
+            guard.get(id).and_then(|entry| entry.thumbnails_path.clone())
         } else {
             guard
                 .get(stream_key)

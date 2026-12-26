@@ -13,6 +13,7 @@ pub mod translate;
 use config::{load_or_init_config, ConfigLoadResult};
 use db::Database;
 use jobs::JobRunner;
+use media::strip::StripGenerator;
 use media::MediaRegistry;
 use paths::AppPaths;
 use project::AutosaveStore;
@@ -27,6 +28,7 @@ pub struct AppState {
     pub config: Mutex<ConfigLoadResult>,
     pub job_runner: JobRunner,
     pub media_registry: MediaRegistry,
+    pub strips: StripGenerator,
     pub runtime: RuntimeManager,
     pub autosave: AutosaveStore,
     cache_lock: Option<File>,
@@ -40,6 +42,7 @@ impl AppState {
         let config_result = load_or_init_config(&paths.config_file)?;
         let job_runner = JobRunner::new(paths.cache_dir.clone());
         let media_registry = MediaRegistry::new();
+        let strips = StripGenerator::new(paths.cache_dir.clone());
         let runtime = RuntimeManager::initialize();
         runtime.apply_selection(&config_result.config.runtime);
         let autosave = AutosaveStore::new(paths.autosave_dir.clone());
@@ -50,14 +53,16 @@ impl AppState {
             config: Mutex::new(config_result),
             job_runner,
             media_registry,
+            strips,
             runtime,
             autosave,
             cache_lock,
         })
     }
 
-    /// 실행 중인 작업을 멈춘 뒤 미리보기 변환 파일과 작업 임시 폴더를 비운다.
+    /// 실행 중인 작업을 멈춘 뒤 미리보기 변환 파일, 썸네일·파형, 작업 임시 폴더를 비운다.
     pub fn shutdown(&self) {
+        self.strips.shutdown();
         self.job_runner.shutdown();
         if let Some(lock) = &self.cache_lock {
             self.paths.clear_cache_if_unused(lock);
@@ -104,12 +109,14 @@ pub fn run() {
             commands::jobs::set_download_paused,
             commands::save_stt_settings,
             commands::save_translate_settings,
+            commands::save_export_settings,
             commands::media::check_ffmpeg_status,
             commands::media::ensure_ffmpeg_runtime,
             commands::media::load_media_files,
             commands::media::list_media_items,
             commands::media::remove_media_item,
             commands::media::probe_media_keyframes,
+            commands::media::load_timeline_strip,
             commands::media::prepare_media_proxy,
             commands::media::check_export_compatibility,
             commands::media::start_export_job,
@@ -173,6 +180,7 @@ mod tests {
         let paths = AppPaths::from_root(temp.path().join("videotool"));
         let leftovers = [
             paths.cache_dir.join("proxies").join("proxy_old.mp4"),
+            paths.cache_dir.join("strips").join("old.jpg"),
             paths.cache_dir.join("jobs").join("old-job").join("audio.wav"),
         ];
         let open_window = || AppState::bootstrap(paths.clone()).expect("bootstrap");

@@ -98,6 +98,20 @@ export interface ExportCompletedEvent {
   encodingMode: EncodingMode;
   outputPaths: string[];
   usedReencode: boolean;
+  /** 하드웨어 인코더 대신 소프트웨어 인코더로 저장했을 때의 안내 */
+  fallbackNotice?: string;
+}
+
+/** 타임라인에 표시하는 썸네일과 오디오 파형 */
+export interface TimelineStrip {
+  thumbnailsKey: string;
+  intervalSec: number;
+  columns: number;
+  tileWidth: number;
+  tileHeight: number;
+  peaksPerSec: number;
+  /** 구간별 최대 음량(0~128). 오디오가 없으면 비어 있다. */
+  peaks: number[];
 }
 
 export interface TimelineClip {

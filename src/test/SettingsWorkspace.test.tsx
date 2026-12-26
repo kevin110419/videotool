@@ -53,6 +53,16 @@ const DEFAULT_CONFIG: AppConfig = {
     style: "conversational",
     maxLineChars: 0,
   },
+  export: {
+    mode: "lossless",
+    codec: "h264",
+    encoder: "software",
+    rateControl: "quality",
+    h264Quality: 21,
+    av1Quality: 32,
+    bitrateMbps: 10,
+    fileNamePattern: "{원본명}_cut_{순번}",
+  },
   runtime: { manifestUrl: "" },
 };
 
