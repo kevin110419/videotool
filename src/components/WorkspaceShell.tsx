@@ -9,6 +9,7 @@ import { useMediaStore } from "../stores/mediaStore";
 import { useProjectStore } from "../stores/projectStore";
 import { useSttStore } from "../stores/sttStore";
 import { useTranslateStore } from "../stores/translateStore";
+import { useUpdateStore } from "../stores/updateStore";
 import { EditWorkspace } from "./EditWorkspace";
 import { Icon } from "./Icon";
 import { JobStatusBar } from "./JobStatusBar";
@@ -18,6 +19,7 @@ import { RuntimeFallbackNotice } from "./RuntimeStatusPanel";
 import { SettingsWorkspace } from "./SettingsWorkspace";
 import { SttWorkspace } from "./SttWorkspace";
 import { TranslateWorkspace } from "./TranslateWorkspace";
+import { UpdateNotice } from "./UpdatePanel";
 
 const TABS: readonly {
   id: TabId;
@@ -67,7 +69,12 @@ export function WorkspaceShell() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   useEffect(() => {
-    void loadBootstrap();
+    void loadBootstrap().then(() => {
+      const general = useAppStore.getState().bootstrap?.config.general;
+      if (general?.checkUpdatesOnStartup) {
+        void useUpdateStore.getState().check(true);
+      }
+    });
   }, [loadBootstrap]);
 
   useEffect(() => {
@@ -239,6 +246,7 @@ export function WorkspaceShell() {
 
           <ProjectNoticeBanner />
           <RuntimeFallbackNotice />
+          <UpdateNotice />
 
           {TABS.map(({ id, Content }) => (
             <Tabs.Content

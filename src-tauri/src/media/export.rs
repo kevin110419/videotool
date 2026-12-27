@@ -24,6 +24,8 @@ const MAX_FILE_NAME_LEN: usize = 230;
 const FPS_COMPAT_TOLERANCE: f64 = 0.05;
 /// 컷 시각을 화면에 보이는 프레임의 시작으로 맞추는 최대 거리. 멈춘 화면처럼 더 긴 프레임에서는 지정한 시각을 유지한다.
 const MAX_FRAME_SNAP_SEC: f64 = 0.1;
+/// 컷 시각과 키프레임 시각이 같은 프레임인지 비교할 때 허용하는 반올림 오차
+const KEYFRAME_TOLERANCE_SEC: f64 = 0.002;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,7 +82,7 @@ pub struct ExportRequest {
     pub allow_reencode: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompatibilityMismatch {
     pub field: String,
@@ -88,9 +90,11 @@ pub struct CompatibilityMismatch {
     pub file_name: String,
     pub expected: String,
     pub actual: String,
+    /// 클립을 이 (시작, 종료) 시각으로 넓히면 불일치가 해결된다. 해결할 수 없는 항목은 `None`이다.
+    pub keyframe_range: Option<(f64, f64)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompatibilityReport {
     pub compatible: bool,
@@ -296,6 +300,24 @@ async fn probe_copied_packets(
     packets
 }
 
+/// 클립 구간의 바깥쪽에서 가장 가까운 키프레임의 (시작, 종료) 시각을 찾는다. 키프레임을 분석하지 못했으면 `None`이다.
+fn outer_keyframe_range(clip: &ResolvedExportClip) -> Option<(f64, f64)> {
+    let keyframes = &clip.metadata.keyframe_timestamps_sec;
+    if keyframes.is_empty() {
+        return None;
+    }
+    let start_sec = keyframes
+        .iter()
+        .rfind(|sec| **sec <= clip.start_sec + KEYFRAME_TOLERANCE_SEC);
+    let end_sec = keyframes
+        .iter()
+        .find(|sec| **sec >= clip.end_sec - KEYFRAME_TOLERANCE_SEC);
+    Some((
+        start_sec.copied().unwrap_or(0.0),
+        end_sec.copied().unwrap_or(clip.metadata.duration_sec),
+    ))
+}
+
 /// 모든 클립을 무손실로 저장할 수 있는지 검증한다.
 /// 시작 지점(키프레임)은 모든 클립에서, 스트림 형식(비디오 코덱, 해상도, FPS, 픽셀 포맷, 오디오)은 병합할 때만 확인한다.
 pub fn check_stream_compatibility(
@@ -312,19 +334,17 @@ pub fn check_stream_compatibility(
 
         if clip.copy_range.is_none() {
             starts_off_keyframe = true;
-            let next_keyframe = meta
-                .keyframe_timestamps_sec
-                .iter()
-                .find(|sec| **sec > clip.start_sec);
+            let keyframe_range = outer_keyframe_range(clip);
             mismatches.push(CompatibilityMismatch {
                 field: "시작 지점".to_string(),
                 clip_index: idx,
                 file_name: meta.file_name.clone(),
-                expected: next_keyframe.map_or_else(
+                expected: keyframe_range.map_or_else(
                     || "키프레임".to_string(),
-                    |sec| format!("다음 키프레임 {}", format_clock(*sec)),
+                    |(sec, _)| format!("이전 키프레임 {}", format_clock(sec)),
                 ),
                 actual: format_clock(clip.start_sec),
+                keyframe_range,
             });
         }
 
@@ -339,6 +359,7 @@ pub fn check_stream_compatibility(
                 file_name: meta.file_name.clone(),
                 expected: baseline.video_codec.clone(),
                 actual: meta.video_codec.clone(),
+                keyframe_range: None,
             });
         }
 
@@ -349,6 +370,7 @@ pub fn check_stream_compatibility(
                 file_name: meta.file_name.clone(),
                 expected: format!("{}x{}", baseline.width, baseline.height),
                 actual: format!("{}x{}", meta.width, meta.height),
+                keyframe_range: None,
             });
         }
 
@@ -359,6 +381,7 @@ pub fn check_stream_compatibility(
                 file_name: meta.file_name.clone(),
                 expected: format!("{:.2} fps ({})", baseline.fps, baseline.fps_rational),
                 actual: format!("{:.2} fps ({})", meta.fps, meta.fps_rational),
+                keyframe_range: None,
             });
         }
 
@@ -379,6 +402,7 @@ pub fn check_stream_compatibility(
                 file_name: meta.file_name.clone(),
                 expected: base_pix,
                 actual: curr_pix,
+                keyframe_range: None,
             });
         }
 
@@ -400,6 +424,7 @@ pub fn check_stream_compatibility(
                     } else {
                         "없음".to_string()
                     },
+                    keyframe_range: None,
                 });
             }
             (Some(base_a), Some(curr_a)) => {
@@ -410,6 +435,7 @@ pub fn check_stream_compatibility(
                         file_name: meta.file_name.clone(),
                         expected: base_a.codec.clone(),
                         actual: curr_a.codec.clone(),
+                        keyframe_range: None,
                     });
                 }
                 if base_a.sample_rate_hz != curr_a.sample_rate_hz {
@@ -419,6 +445,7 @@ pub fn check_stream_compatibility(
                         file_name: meta.file_name.clone(),
                         expected: format_opt_hz(base_a.sample_rate_hz),
                         actual: format_opt_hz(curr_a.sample_rate_hz),
+                        keyframe_range: None,
                     });
                 }
                 if base_a.channels != curr_a.channels {
@@ -428,6 +455,7 @@ pub fn check_stream_compatibility(
                         file_name: meta.file_name.clone(),
                         expected: format_opt_ch(base_a.channels),
                         actual: format_opt_ch(curr_a.channels),
+                        keyframe_range: None,
                     });
                 }
             }
@@ -442,13 +470,11 @@ pub fn check_stream_compatibility(
         }
     } else {
         let mut summary = format!(
-            "무손실로 저장할 수 없는 항목 {}건이 감지되었습니다. 정밀 재인코딩(MKV)으로 전환하여 저장할 수 있습니다.",
+            "무손실로 저장할 수 없는 항목 {}건이 감지되었습니다.",
             mismatches.len()
         );
         if starts_off_keyframe {
-            summary.push_str(
-                " 무손실 저장은 키프레임에서만 시작할 수 있으므로, 원본 화질을 유지하려면 클립 시작 지점을 키프레임으로 옮겨 주세요.",
-            );
+            summary.push_str(" 무손실 저장은 키프레임에서만 시작할 수 있습니다.");
         }
         CompatibilityReport {
             compatible: false,
@@ -1367,6 +1393,46 @@ mod tests {
         assert!(!report.compatible);
         assert_eq!(report.mismatches.len(), 1);
         assert_eq!(report.mismatches[0].field, "오디오 스트림 유무");
+    }
+
+    #[test]
+    fn suggests_the_nearest_outer_keyframes_for_clips_starting_off_a_keyframe() {
+        let clip = |start_sec: f64, end_sec: f64, copyable: bool| {
+            let audio = Some(("aac", 48000, 2));
+            let mut clip = make_resolved_clip(
+                "a.mp4", "h264", 1920, 1080, 30.0, Some("yuv420p"), audio, start_sec, end_sec,
+            );
+            clip.metadata.keyframe_timestamps_sec = vec![0.0, 2.0, 4.0, 6.0, 8.0];
+            if !copyable {
+                clip.copy_range = None;
+            }
+            clip
+        };
+        let mut clips = vec![
+            clip(2.0, 3.1, true),
+            clip(3.1, 4.5, false),
+            clip(3.1, 6.0, false),
+            clip(8.5, 9.0, false),
+        ];
+        let ranges = |clips: &[ResolvedExportClip]| -> Vec<_> {
+            check_stream_compatibility(clips, ExportMode::Merge)
+                .mismatches
+                .iter()
+                .map(|item| (item.clip_index, item.keyframe_range))
+                .collect()
+        };
+        assert_eq!(
+            ranges(&clips),
+            [(1, Some((2.0, 6.0))), (2, Some((2.0, 6.0))), (3, Some((8.0, 10.0)))]
+        );
+
+        // 형식 불일치와 키프레임을 읽지 못한 클립은 구간을 넓혀 해결할 수 없다.
+        clips.truncate(2);
+        clips[1].metadata.width = 1280;
+        assert_eq!(ranges(&clips), [(1, Some((2.0, 6.0))), (1, None)]);
+        clips[1].metadata.width = 1920;
+        clips[1].metadata.keyframe_timestamps_sec.clear();
+        assert_eq!(ranges(&clips), [(1, None)]);
     }
 
     #[test]

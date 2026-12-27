@@ -6,6 +6,7 @@ pub mod runtime;
 pub mod stt;
 pub mod subtitle;
 pub mod translate;
+pub mod update;
 
 use crate::config::{
     load_or_init_config, update_export_config, update_stt_config, update_translate_config, AppConfig,

@@ -77,7 +77,7 @@ describe("TranslateWorkspace independent workflow (Phase 7)", () => {
             dbSchemaVersion: 2,
             config: {
               schemaVersion: 1,
-              general: { defaultWorkspace: "translate" },
+              general: { defaultWorkspace: "translate", checkUpdatesOnStartup: false },
               vad: {
                 enabled: true,
                 threshold: 0.5,

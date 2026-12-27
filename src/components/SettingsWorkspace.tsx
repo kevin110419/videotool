@@ -3,6 +3,7 @@ import { useAssetOverview } from "../stores/assetStore";
 import { AssetPanel } from "./AssetPanel";
 import { RuntimeStatusPanel } from "./RuntimeStatusPanel";
 import { SttSettingsPanel } from "./SttSettingsPanel";
+import { UpdatePanel } from "./UpdatePanel";
 
 export function SettingsWorkspace() {
   const bootstrap = useAppStore((s) => s.bootstrap);
@@ -67,6 +68,7 @@ export function SettingsWorkspace() {
         )}
       </section>
 
+      <UpdatePanel />
       <SttSettingsPanel />
       <RuntimeStatusPanel />
       <AssetPanel />

@@ -31,7 +31,7 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
   - 단일 파일 병합 또는 개별 컷 일괄 저장, 저장 방식 선택: 무손실(`-c copy` + `concat` demuxer, 기본값) / 정밀 재인코딩(`MKV` + `libopus` 96k)
   - 정밀 재인코딩 옵션: 비디오 코덱(H.264 기본값, AV1), 품질값 또는 평균 비트레이트, 인코더(소프트웨어 기본값, NVIDIA NVENC, AMD AMF, Intel QSV). 하드웨어 인코더가 실패하면 원인을 안내하고 소프트웨어 인코더로 자동 전환
   - 개별 컷 파일명 패턴 지정: `{원본명}`, `{순번}`, `{시작}`, `{종료}` (기본값 `{원본명}_cut_{순번}`), 같은 이름의 파일이 있으면 번호를 붙여 저장
-  - 저장 전 컷 시작 지점의 키프레임 여부와 병합할 스트림의 호환성(코덱·해상도·FPS·픽셀 포맷·오디오) 검증, 조건에 맞지 않으면 정밀 재인코딩 전환 확인 대화상자 제공
+  - 저장 전 컷 시작 지점의 키프레임 여부와 병합할 스트림의 호환성(코덱·해상도·FPS·픽셀 포맷·오디오) 검증, 조건에 맞지 않으면 `단순(키프레임 기반)`(컷을 바깥쪽 키프레임까지 넓혀 무손실 저장)과 `정밀(재인코딩)` 중 선택
   - 병합 저장한 파일을 완료 안내의 버튼으로 STT 입력에 전달
 - **프로젝트 저장 및 실행 취소**
   - 원본 파일 경로, 컷 목록, 자막(원문·번역문)을 텍스트 편집기로 수정할 수 있는 JSON(`.json`) 파일로 저장·복원 (`Ctrl+S` 저장, `Ctrl+Shift+S` 다른 이름으로 저장, `Ctrl+O` 열기)
@@ -117,6 +117,12 @@ Windows·Linux 로컬 환경에서 동작하는 데스크톱 동영상 편집 �
   - `videotool_<버전>_x64-admin-setup.exe`: 관리자 권한으로 모든 사용자용으로 설치 (기본 경로 `C:\Program Files\videotool`)
 - **Linux (x64)**: `videotool_<버전>_amd64.deb` (`.deb`) 또는 `videotool_<버전>_amd64.AppImage` (`AppImage`)
 
+### 앱 업데이트
+
+- 앱을 시작할 때 GitHub Releases에서 새 버전을 확인하며, 설정 화면의 `앱 업데이트`에서 직접 확인하거나 시작 시 확인을 끌 수 있습니다.
+- Windows 설치본과 Linux `AppImage`는 앱에서 업데이트를 내려받아 설치하고, 서명을 확인할 수 없는 파일은 설치하지 않습니다. Linux `.deb`는 내려받을 주소를 안내합니다.
+- `v1.5.2` 이하 버전에는 이 기능이 없으므로 새 설치 파일을 직접 내려받아 설치합니다.
+
 ### 로컬 데이터 경로
 
 - **Windows**: `%LOCALAPPDATA%\videotool\` (`db/`, `config/config.toml`, `runtimes/`, `models/`, `downloads/`, `cache/`, `autosave/`)
@@ -142,6 +148,20 @@ pnpm build:windows
 ```
 
 Linux 설치 파일(`.deb`, `AppImage`)은 `main`에 앱 소스 변경이 푸시되면 GitHub Actions의 `Linux build` 워크플로가 자동으로 빌드합니다. 결과는 해당 실행의 아티팩트 `videotool-linux-x64`에서 받습니다.
+
+### 릴리즈
+
+앱 업데이트에는 서명된 파일이 필요하므로 릴리즈 파일은 GitHub Actions의 `Release` 워크플로로 빌드합니다. 서명 키는 저장소의 Actions 비밀 값 `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`에 등록되어 있어야 합니다.
+
+```bash
+# 태그를 푸시한 뒤 릴리즈 노트를 적은 초안 생성
+gh release create v<버전> --draft --verify-tag --title "v<버전> - 설명" --notes-file notes.md
+
+# 빌드·서명 후 초안에 설치 파일과 latest.json 첨부 (Linux 제외: -f linux=false)
+gh workflow run release.yml --ref v<버전>
+```
+
+첨부된 파일을 확인하고 초안을 게시하면 설치된 앱에서 새 버전이 표시됩니다.
 
 ---
 

@@ -25,7 +25,7 @@ const GIB = 1024 * 1024 * 1024;
 
 const DEFAULT_CONFIG: AppConfig = {
   schemaVersion: 1,
-  general: { defaultWorkspace: "edit" },
+  general: { defaultWorkspace: "edit", checkUpdatesOnStartup: false },
   media: { ffmpegDir: "" },
   vad: {
     enabled: true,

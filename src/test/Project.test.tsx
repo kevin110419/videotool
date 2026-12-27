@@ -10,6 +10,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fixture from "../../src-tauri/tests/fixtures/project.json";
 import App from "../App";
+import { ProjectDialogs } from "../components/ProjectDialogs";
+import { UpdatePanel } from "../components/UpdatePanel";
 import { useAppStore } from "../stores/appStore";
 import { MAX_UNDO_STEPS, useHistoryStore } from "../stores/historyStore";
 import { useJobStore } from "../stores/jobStore";
@@ -19,6 +21,9 @@ import { useSttStore } from "../stores/sttStore";
 import { useSubtitleStore } from "../stores/subtitleStore";
 import { useTimelineStore } from "../stores/timelineStore";
 import { useTranslateStore } from "../stores/translateStore";
+import { useUpdateStore } from "../stores/updateStore";
+import type { AppBootstrap } from "../types/ipc";
+import type { JobSnapshot } from "../types/jobs";
 import type { MediaMetadata } from "../types/media";
 import type { SttRunResult } from "../types/stt";
 import type { TranslateRunResult } from "../types/translate";
@@ -176,6 +181,7 @@ beforeEach(async () => {
     ffmpegAvailable: true,
   });
   useProjectStore.setState(useProjectStore.getInitialState(), true);
+  useUpdateStore.setState(useUpdateStore.getInitialState(), true);
   await useMediaStore.getState().loadPaths([INTRO, MAIN]);
   useHistoryStore.getState().clear();
   invokeMock.mockClear();
@@ -676,5 +682,117 @@ describe("playback rate and loop", () => {
     fireEvent.ended(video);
     expect(video.currentTime).toBe(0);
     expect(useMediaStore.getState().isPlaying).toBe(true);
+  });
+});
+
+describe("app update", () => {
+  const useBootstrap = (checkUpdatesOnStartup: boolean) => {
+    handlers.get_app_bootstrap = () =>
+      ({
+        appVersion: "v1.6.0",
+        config: { general: { defaultWorkspace: "edit", checkUpdatesOnStartup } },
+      }) as AppBootstrap;
+  };
+  const newVersion = { version: "v1.7.0", notes: "변경 요약", canInstall: true };
+
+  it("announces a new version on startup and stays silent when the check fails", async () => {
+    useBootstrap(true);
+    handlers.check_app_update = () => newVersion;
+    const { unmount } = render(<App />);
+    expect(await screen.findByText("새 버전(v1.7.0)이 있습니다.")).toBeVisible();
+    unmount();
+
+    useUpdateStore.setState(useUpdateStore.getInitialState(), true);
+    handlers.check_app_update = () => {
+      throw new Error("offline");
+    };
+    render(<App />);
+    await waitFor(() => expect(callsOf("check_app_update")).toHaveLength(2));
+    await waitFor(() =>
+      expect(useUpdateStore.getState().status).toBe("idle"),
+    );
+    expect(useUpdateStore.getState().error).toBeNull();
+    expect(screen.queryByText(/새 버전/)).not.toBeInTheDocument();
+  });
+
+  it("does not contact the server on startup when the setting is off", async () => {
+    useBootstrap(false);
+    render(<App />);
+    await waitFor(() =>
+      expect(useAppStore.getState().bootstrap).not.toBeNull(),
+    );
+    expect(callsOf("check_app_update")).toHaveLength(0);
+  });
+
+  it("asks about unsaved changes before installing the downloaded update", async () => {
+    const user = userEvent.setup();
+    const job: JobSnapshot = {
+      jobId: "update",
+      name: "업데이트 다운로드",
+      kind: "general",
+      status: "running",
+      progress: 0,
+      stage: "",
+    };
+    handlers.check_app_update = () => newVersion;
+    handlers.start_update_download = ({ onEvent }) => {
+      const { onmessage } = onEvent as {
+        onmessage: (snapshot: JobSnapshot) => void;
+      };
+      setTimeout(() => onmessage({ ...job, status: "completed", progress: 100 }));
+      return job;
+    };
+    handlers.install_app_update = () => {
+      throw new Error("관리자 권한이 거절되었습니다.");
+    };
+    useBootstrap(false);
+    await useAppStore.getState().loadBootstrap();
+    render(
+      <>
+        <UpdatePanel />
+        <ProjectDialogs />
+      </>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "새 버전 확인" }));
+    expect(await screen.findByText("변경 요약")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "업데이트 다운로드" }));
+    const install = await screen.findByRole("button", {
+      name: "설치하고 다시 시작",
+    });
+
+    await user.click(install);
+    await user.click(await screen.findByRole("button", { name: "취소" }));
+    expect(callsOf("install_app_update")).toHaveLength(0);
+
+    await user.click(install);
+    await user.click(
+      await screen.findByRole("button", { name: "저장하지 않고 계속" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "관리자 권한이 거절되었습니다.",
+    );
+    expect(callsOf("install_app_update")).toHaveLength(1);
+    expect(destroyMock).not.toHaveBeenCalled();
+
+    // 설치하지 못했으면 남아 있는 변경을 다시 자동 저장한다.
+    invokeMock.mockClear();
+    await useProjectStore.getState().autosave();
+    expect(callsOf("write_autosave")).toHaveLength(1);
+  });
+
+  it("shows where to download the package when the app cannot install it", async () => {
+    useBootstrap(false);
+    handlers.check_app_update = () => ({ ...newVersion, canInstall: false });
+    await useAppStore.getState().loadBootstrap();
+    await useUpdateStore.getState().check();
+    render(<UpdatePanel />);
+
+    expect(
+      screen.getByText("https://github.com/kevin110419/videotool/releases/latest"),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "업데이트 다운로드" }),
+    ).not.toBeInTheDocument();
   });
 });

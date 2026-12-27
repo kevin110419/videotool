@@ -281,6 +281,7 @@ describe("Phase 3 Cut Editing and Export", () => {
           fileName: "main.mkv",
           expected: "h264",
           actual: "hevc",
+          keyframeRange: null,
         },
         {
           field: "해상도",
@@ -288,6 +289,7 @@ describe("Phase 3 Cut Editing and Export", () => {
           fileName: "main.mkv",
           expected: "1920x1080",
           actual: "1280x720",
+          keyframeRange: null,
         },
       ],
       summary: "무손실로 저장할 수 없는 항목 2건이 감지되었습니다.",
@@ -317,9 +319,15 @@ describe("Phase 3 Cut Editing and Export", () => {
       invokeMock.mock.calls.some(([cmd]) => cmd === "start_export_job"),
     ).toBe(false);
 
+    // 형식이 다르면 구간을 넓혀도 무손실로 병합할 수 없으므로 단순 저장을 막고 이유를 표시한다.
+    expect(
+      screen.getByRole("button", { name: "단순(키프레임 기반)" }),
+    ).toBeDisabled();
+    expect(screen.getByText(/영상의 형식이 서로 달라/)).toBeInTheDocument();
+
     // 승인 클릭 시 allowReencode: true로 start_export_job 호출
     await user.click(
-      screen.getByRole("button", { name: "정밀 재인코딩으로 저장" }),
+      screen.getByRole("button", { name: "정밀(재인코딩)" }),
     );
 
     await waitFor(() => {
@@ -394,8 +402,9 @@ describe("Phase 3 Cut Editing and Export", () => {
                 field: "시작 지점",
                 clipIndex: 1,
                 fileName: "main.mkv",
-                expected: "다음 키프레임 00:00:04.000",
+                expected: "이전 키프레임 00:00:02.000",
                 actual: "00:00:03.100",
+                keyframeRange: [2, 4],
               },
             ],
             summary: "무손실로 저장할 수 없는 항목 1건이 감지되었습니다.",
@@ -407,13 +416,13 @@ describe("Phase 3 Cut Editing and Export", () => {
     await openExportSettings(user, "개별 컷 저장");
     await startExportSettings(user);
 
-    expect(await screen.findByText(/다음 키프레임 00:00:04\.000/)).toBeInTheDocument();
+    expect(await screen.findByText(/이전 키프레임 00:00:02\.000/)).toBeInTheDocument();
     expect(
       invokeMock.mock.calls.some(([cmd]) => cmd === "start_export_job"),
     ).toBe(false);
 
     await user.click(
-      screen.getByRole("button", { name: "정밀 재인코딩으로 저장" }),
+      screen.getByRole("button", { name: "정밀(재인코딩)" }),
     );
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith(
@@ -425,6 +434,72 @@ describe("Phase 3 Cut Editing and Export", () => {
           }),
         }),
       );
+    });
+  });
+
+  it("widens only the listed cuts to keyframes and saves without re-encoding in simple mode", async () => {
+    const user = userEvent.setup();
+    openDialogMock.mockResolvedValue("C:\\exports");
+    const clips = useTimelineStore.getState().clips;
+    useTimelineStore.setState({
+      clips: [
+        { ...clips[0], sourceStartSec: 0, sourceEndSec: 3.1 },
+        { ...clips[0], id: "right", sourceStartSec: 3.1, sourceEndSec: 5 },
+      ],
+    });
+    mockCommands((cmd) =>
+      cmd === "check_export_compatibility"
+        ? {
+            compatible: false,
+            mismatches: [
+              {
+                field: "시작 지점",
+                clipIndex: 1,
+                fileName: "intro.mp4",
+                expected: "이전 키프레임 00:00:02.000",
+                actual: "00:00:03.100",
+                keyframeRange: [2, 6],
+              },
+            ],
+            summary: "무손실로 저장할 수 없는 항목 1건이 감지되었습니다.",
+          }
+        : cmd === "start_export_job"
+          ? EXPORT_JOB
+          : null,
+    );
+
+    render(<EditWorkspace />);
+    await openExportSettings(user, "병합 저장");
+    await startExportSettings(user);
+    await user.click(
+      await screen.findByRole("button", { name: "단순(키프레임 기반)" }),
+    );
+
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        "start_export_job",
+        expect.objectContaining({
+          request: {
+            clips: [
+              { mediaId: "media-a", startSec: 0, endSec: 3.1 },
+              { mediaId: "media-a", startSec: 2, endSec: 6 },
+            ],
+            mode: "merge",
+            outputDir: "C:\\exports",
+            allowReencode: false,
+          },
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(
+        useTimelineStore
+          .getState()
+          .clips.map((clip) => [clip.sourceStartSec, clip.sourceEndSec]),
+      ).toEqual([
+        [0, 3.1],
+        [2, 6],
+      ]);
     });
   });
 

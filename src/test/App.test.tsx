@@ -106,7 +106,7 @@ describe("WorkspaceShell and IPC integration", () => {
             dbSchemaVersion: 1,
             config: {
               schemaVersion: 1,
-              general: { defaultWorkspace: "stt" },
+              general: { defaultWorkspace: "stt", checkUpdatesOnStartup: false },
               vad: {
                 enabled: true,
                 threshold: 0.5,

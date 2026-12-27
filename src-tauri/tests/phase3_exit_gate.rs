@@ -529,7 +529,7 @@ async fn saved_cuts_never_contain_deleted_frames() {
             assert_eq!(report.mismatches.len(), 1, "{ext}: {report:?}");
             assert_eq!(report.mismatches[0].field, "시작 지점");
             assert_eq!(report.mismatches[0].clip_index, 1);
-            assert!(report.mismatches[0].expected.starts_with("다음 키프레임 00:00:06.0"));
+            assert!(report.mismatches[0].expected.starts_with("이전 키프레임 00:00:04.0"));
         }
         let (status, outputs) =
             run_export(&tools, &off_keyframe, ExportMode::Merge, false, &dir.join("2")).await;
@@ -553,6 +553,22 @@ async fn saved_cuts_never_contain_deleted_frames() {
         assert!(outputs[0].ends_with(&format!("talk_cut_001.{ext}")), "{outputs:?}");
         assert!(outputs[1].ends_with("talk_cut_002.mkv"), "{outputs:?}");
         assert_eq!(frames(&outputs[1]), (150..210).collect::<Vec<_>>(), "{ext}");
+
+        // 5) 단순 저장은 키프레임에서 시작하지 않는 클립을 바깥쪽 키프레임(120, 240)까지 넓혀 무손실로 저장한다.
+        let report = check_stream_compatibility(&off_keyframe, ExportMode::Merge);
+        let (start_sec, end_sec) = report.mismatches[0].keyframe_range.expect("keyframe range");
+        let widened = ExportCutClip { media_id: media_id.clone(), start_sec, end_sec };
+        let expanded = resolve_export_clips(&registry, &tools.ffmpeg, &[clip(0, 100), widened])
+            .await
+            .expect("resolve expanded cuts");
+        let report = check_stream_compatibility(&expanded, ExportMode::Merge);
+        assert!(report.compatible, "{ext}: {report:?}");
+        let (status, outputs) =
+            run_export(&tools, &expanded, ExportMode::IndividualCuts, false, &dir.join("5")).await;
+        assert_eq!(status, JobStatus::Completed, "{ext}");
+        let second = frames(&outputs[1]);
+        assert!((118..=120).contains(&second.len()), "{ext}: {second:?}");
+        assert!(second.iter().copied().eq(120..120 + second.len() as u32), "{ext}: {second:?}");
     }
 }
 
