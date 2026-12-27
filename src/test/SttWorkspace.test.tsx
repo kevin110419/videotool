@@ -87,7 +87,7 @@ describe("SttWorkspace independent workflow (Phase 6)", () => {
             dbSchemaVersion: 2,
             config: {
               schemaVersion: 1,
-              general: { defaultWorkspace: "stt" },
+              general: { defaultWorkspace: "stt", checkUpdatesOnStartup: false },
               vad: {
                 enabled: true,
                 threshold: 0.5,

@@ -30,6 +30,7 @@ export interface AppConfig {
   schemaVersion: number;
   general: {
     defaultWorkspace: WorkspaceId;
+    checkUpdatesOnStartup: boolean;
   };
   media?: {
     ffmpegDir: string;

@@ -231,26 +231,26 @@ pub async fn probe_media_keyframes(
     state: State<'_, AppState>,
     media_id: String,
 ) -> Result<IpcResponse<MediaMetadata>, ()> {
-    let Some(entry) = state.media_registry.get(&media_id) else {
-        return Ok(map_media_error(MediaError::MediaNotFound(media_id)));
-    };
+    Ok(match load_keyframes(&state, &media_id).await {
+        Ok(metadata) => IpcResponse::ok(metadata),
+        Err(err) => map_media_error(err),
+    })
+}
 
+/// 키프레임을 아직 분석하지 않은 미디어만 분석해 메타데이터를 반환한다.
+async fn load_keyframes(state: &AppState, media_id: &str) -> Result<MediaMetadata, MediaError> {
+    let not_found = || MediaError::MediaNotFound(media_id.to_string());
+    let entry = state.media_registry.get(media_id).ok_or_else(not_found)?;
     if entry.metadata.keyframes_loaded {
-        return Ok(IpcResponse::ok(entry.metadata));
+        return Ok(entry.metadata);
     }
 
-    let tools = match resolve_tools_from_state(&state) {
-        Ok(tools) => tools,
-        Err(err) => return Ok(map_media_error(err)),
-    };
-
-    match ffprobe::probe_keyframes(&tools.ffprobe, &entry.source_path).await {
-        Ok(keyframes) => match state.media_registry.set_keyframes(&media_id, keyframes) {
-            Some(updated) => Ok(IpcResponse::ok(updated)),
-            None => Ok(map_media_error(MediaError::MediaNotFound(media_id))),
-        },
-        Err(err) => Ok(map_media_error(err)),
-    }
+    let tools = resolve_tools_from_state(state)?;
+    let keyframes = ffprobe::probe_keyframes(&tools.ffprobe, &entry.source_path).await?;
+    state
+        .media_registry
+        .set_keyframes(media_id, keyframes)
+        .ok_or_else(not_found)
 }
 
 /// 타임라인에 표시할 썸네일과 파형을 반환한다. 다른 영상을 요청하면 이전 영상의 생성은 취소된다.
@@ -357,12 +357,20 @@ pub async fn check_export_compatibility(
         Err(err) => return Ok(map_media_error(err)),
     };
 
-    Ok(
+    let mut resolved =
         match export::resolve_export_clips(&state.media_registry, &tools.ffmpeg, &clips).await {
-            Ok(resolved) => IpcResponse::ok(export::check_stream_compatibility(&resolved, mode)),
-            Err(err) => map_media_error(err),
-        },
-    )
+            Ok(resolved) => resolved,
+            Err(err) => return Ok(map_media_error(err)),
+        };
+    for clip in &mut resolved {
+        if clip.copy_range.is_none() {
+            // 키프레임을 읽지 못해도 정밀 재인코딩으로는 저장할 수 있으므로 오류로 처리하지 않는다.
+            if let Ok(metadata) = load_keyframes(&state, &clip.metadata.id).await {
+                clip.metadata = metadata;
+            }
+        }
+    }
+    Ok(IpcResponse::ok(export::check_stream_compatibility(&resolved, mode)))
 }
 
 #[tauri::command]

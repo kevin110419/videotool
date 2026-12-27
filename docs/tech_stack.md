@@ -228,7 +228,8 @@ videotool/
 | **패키지 매니저** | `pnpm` (프론트엔드) + `Cargo` (Rust) | 의존성 잠금 및 빠른 빌드. |
 | **설치 패키지** | Tauri Bundler — Windows: `NSIS`(user·admin), Linux: `AppImage`/`.deb` | Windows user 버전은 관리자 권한 없이 현재 사용자의 `%LOCALAPPDATA%\videotool`에, admin 버전은 관리자 권한으로 모든 사용자용 `C:\Program Files\videotool`에 기본 설치. 기본 설치 파일에는 경량 UI·Rust 코어만 포함하여 초기 다운로드 크기 최소화. |
 | **Linux 자동 빌드** | GitHub Actions `.github/workflows/linux-build.yml` (`ubuntu-24.04`) | `main`에 앱 소스 변경이 푸시되면 `.deb`와 `AppImage`를 빌드해 실행 결과의 아티팩트로 보관한다. 테스트는 실행하지 않는다. |
-| **앱 업데이트 (`추가`, `F-12-1`)** | **Tauri v2 `tauri-plugin-updater` + `tauri-plugin-process`** | 정적 JSON 엔드포인트(`latest.json`) 기반 버전 확인, Ed25519(minisign) 서명 검증, Windows `NSIS` 및 Linux `AppImage` 인앱 업그레이드·재시작 지원(`.deb` 환경은 릴리즈 다운로드 안내 폴백). |
+| **릴리즈 빌드** | GitHub Actions `.github/workflows/release.yml` (수동 실행) | 태그를 지정해 실행하면 Windows user·admin 설치 파일과 Linux 패키지(선택)를 빌드·서명하고, 같은 태그의 릴리즈 초안에 설치 파일과 `latest.json`을 첨부한다. 릴리즈 노트는 초안의 본문을 사용한다. 서명 개인 키와 비밀번호는 저장소의 Actions 비밀 값 `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`에 보관하고 서명 단계에만 전달한다. |
+| **앱 업데이트 (`추가`, `F-12-1`)** | **Tauri v2 `tauri-plugin-updater`** (Rust API) | 최신 GitHub 릴리즈의 `latest.json` 기반 버전 확인, Ed25519(minisign) 서명과 서명된 버전 검증(`requireSignedVersion`), Windows `NSIS` 및 Linux `AppImage` 인앱 업그레이드·재시작 지원(`.deb` 환경은 릴리즈 다운로드 안내 폴백). 다운로드는 작업 실행기(`JobRunner`)로 실행해 진행률과 취소를 처리한다. Windows 설치 유형은 admin 설치 파일에만 포함한 `admin-install.txt`의 존재로 구분하고, `latest.json`의 `windows-x86_64-user`, `windows-x86_64-admin` 항목에 대응한다. 설치 프로그램이 앱보다 먼저 실행되므로 `src-tauri/installer-hooks.nsh`에서 앱이 종료될 때까지 기다린 뒤 파일을 교체한다. |
 | **단위 / 통합 테스트** | Rust `cargo test`, Frontend `Vitest` + `Testing Library` | SRT 파싱, 사용자 사전 치환, 컷 후보 시간축 병합, FFmpeg 명령 생성, JSON 청크 파싱 검증. |
 | **E2E / 회귀 테스트** | 합성 테스트 영상(3분할 레이아웃·음성 포함 샘플) 기반 자동 파이프라인 테스트 | 자르기/병합 프레임 정합성, 3분할 장면 탐지 재현율, STT→사전→번역 파이프라인 회귀 검증. |
 
@@ -240,6 +241,6 @@ videotool/
 |---|---|
 | **GPU 백엔드 호환성 파편화** (특히 Windows ROCm 및 구형 드라이버) | NVIDIA→CUDA(13.5를 사용할 수 없으면 Vulkan), AMD/Intel→Vulkan을 기본 권장하고 ROCm은 Vulkan을 사용할 수 없을 때만 선택한다. 모든 실행 경로에 자동 CPU 폴백을 강제한다. |
 | **대용량 LLM + Whisper 동시 적재 시 VRAM 부족(OOM)** | 작업 큐에서 AI 추론 작업을 순차 실행하고, STT 완료 후 `whisper.cpp` 프로세스를 종료해 VRAM을 완전 회수한 뒤 `llama-server`를 기동한다. |
-| **무손실 모드(Stream Copy) 자르기 시 키프레임 오차 및 코덱 불일치 병합 실패** | 저장 전에 FFprobe·FFmpeg로 컷 시작 지점의 키프레임 여부와 병합할 스트림의 파라미터를 검증하고, 조건에 맞지 않으면 정밀 모드(재인코딩) 전환을 확인받는다. |
+| **무손실 모드(Stream Copy) 자르기 시 키프레임 오차 및 코덱 불일치 병합 실패** | 저장 전에 FFprobe·FFmpeg로 컷 시작 지점의 키프레임 여부와 병합할 스트림의 파라미터를 검증하고, 조건에 맞지 않으면 컷을 바깥쪽 키프레임까지 넓히는 단순 저장과 정밀 재인코딩 중에서 선택받는다. 스트림 파라미터가 다르면 정밀 재인코딩만 선택할 수 있다. |
 | **로컬 LLM 번역 시 자막 세그먼트 누락 또는 번호 밀림** | `llama.cpp` JSON Schema 제약 디코딩과 청크 크기 제한(예: 15~25 세그먼트 단위)을 적용하고, ID 매핑 검증 실패 시 더 작은 청크로 분할 재시도한다. |
 | **실시간 스트림 등 초장시간 영상(4~10시간)의 장면 분석 시간 증가** | 저해상도(예: 360p~480p) + 적응형 프레임 샘플링(1~2fps)으로 1차 후보를 고속 탐색한 뒤, 경계 부근만 고밀도 재탐색하여 정확도와 속도를 동시에 확보한다. |

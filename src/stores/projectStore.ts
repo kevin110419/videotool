@@ -54,8 +54,8 @@ export interface ProjectStoreState {
   saveProject: (saveAs?: boolean) => Promise<boolean>;
   newProject: () => Promise<void>;
   openProject: () => Promise<void>;
-  /** 저장하지 않은 변경이 있으면 확인을 요청하고 false를 반환한다. */
-  prepareClose: () => Promise<boolean>;
+  /** 저장하지 않은 변경이 있으면 확인을 요청하고 false를 반환한다. 확인받은 뒤에는 exit으로 종료한다. */
+  prepareClose: (exit?: () => Promise<void>) => Promise<boolean>;
   resolvePending: (choice: "save" | "discard" | "cancel") => Promise<void>;
   autosave: () => Promise<void>;
   loadRecoverable: () => Promise<void>;
@@ -301,13 +301,15 @@ export const useProjectStore = create<ProjectStoreState>()((set, get) => {
         }),
       ),
 
-    prepareClose: async () => {
+    prepareClose: async (exit = closeWindow) => {
       if (hasUnsavedChanges()) {
         set({
           pendingAction: async () => {
             // 삭제하지 못해도 종료한다. 남은 파일은 다음 실행 때 복구 목록에 표시된다.
             await discardAutosave().catch(() => {});
-            await closeWindow();
+            // 종료하지 못하면 남아 있는 변경을 다시 자동 저장한다.
+            set({ autosavedContent: null });
+            await exit();
           },
         });
         return false;

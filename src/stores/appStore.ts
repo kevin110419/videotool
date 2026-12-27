@@ -8,6 +8,7 @@ import {
   saveSttSettings,
   saveTranslateSettings,
 } from "../services/ipc";
+import { setUpdateCheckOnStartup } from "../services/update";
 import type { AppBootstrap, AppConfig, WorkspaceId } from "../types/ipc";
 
 export type TabId = WorkspaceId | "settings";
@@ -28,6 +29,7 @@ export interface AppStoreState {
     translate: Partial<AppConfig["translate"]>,
   ) => Promise<void>;
   saveExportSettings: (settings: AppConfig["export"]) => Promise<void>;
+  setUpdateCheckOnStartup: (enabled: boolean) => Promise<void>;
 }
 
 export const useAppStore = create<AppStoreState>()(
@@ -116,6 +118,12 @@ export const useAppStore = create<AppStoreState>()(
       saveExportSettings: (settings) =>
         updateBootstrap(
           () => saveExportSettings(settings),
+          "설정을 저장하지 못했습니다.",
+        ),
+
+      setUpdateCheckOnStartup: (enabled) =>
+        updateBootstrap(
+          () => setUpdateCheckOnStartup(enabled),
           "설정을 저장하지 못했습니다.",
         ),
     };

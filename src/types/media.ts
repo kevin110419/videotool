@@ -85,6 +85,8 @@ export interface CompatibilityMismatch {
   fileName: string;
   expected: string;
   actual: string;
+  /** 컷을 이 [시작, 종료] 시각(초)으로 넓히면 불일치가 해결된다. 해결할 수 없는 항목은 null이다. */
+  keyframeRange: [number, number] | null;
 }
 
 export interface CompatibilityReport {

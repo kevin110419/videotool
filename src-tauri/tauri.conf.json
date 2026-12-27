@@ -31,6 +31,20 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installerHooks": "installer-hooks.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/kevin110419/videotool/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVGQTNBNzk5OTlGNDJCNTEKUldSUksvU1ptYWVqWDN2VGJoaHdvaFlYSXppb1FpajAyR2lmVVY1WGJFaDBKRHFWbzQ5azk1WmcK",
+      "requireSignedVersion": true
+    }
   }
 }

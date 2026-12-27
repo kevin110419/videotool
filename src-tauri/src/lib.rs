@@ -10,6 +10,7 @@ pub mod stt;
 pub mod subtitle;
 pub mod translate;
 
+use commands::update::PendingUpdate;
 use config::{load_or_init_config, ConfigLoadResult};
 use db::Database;
 use jobs::JobRunner;
@@ -31,6 +32,7 @@ pub struct AppState {
     pub strips: StripGenerator,
     pub runtime: RuntimeManager,
     pub autosave: AutosaveStore,
+    pub pending_update: PendingUpdate,
     cache_lock: Option<File>,
 }
 
@@ -56,6 +58,7 @@ impl AppState {
             strips,
             runtime,
             autosave,
+            pending_update: PendingUpdate::default(),
             cache_lock,
         })
     }
@@ -68,6 +71,18 @@ impl AppState {
             self.paths.clear_cache_if_unused(lock);
         }
     }
+
+    /// 이 창 말고 실행 중인 앱 창이 있는지 확인한다.
+    pub fn other_window_open(&self) -> bool {
+        let Some(lock) = &self.cache_lock else {
+            return false;
+        };
+        let _ = lock.unlock();
+        let alone = lock.try_lock().is_ok();
+        let _ = lock.unlock();
+        let _ = lock.lock_shared();
+        !alone
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -77,6 +92,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
         .register_asynchronous_uri_scheme_protocol(
             media::protocol::MEDIA_PROTOCOL_NAME,
@@ -139,6 +155,10 @@ pub fn run() {
             commands::assets::delete_partial_downloads,
             commands::stt::start_stt_job,
             commands::translate::start_translate_job,
+            commands::update::check_app_update,
+            commands::update::start_update_download,
+            commands::update::install_app_update,
+            commands::update::set_update_check_on_startup,
         ])
         .build(tauri::generate_context!())
         .expect("error while building videotool application")
@@ -204,6 +224,22 @@ mod tests {
         drop((second, third));
         let _fourth = open_window();
         assert!(leftovers.iter().all(|file| !file.exists()));
+    }
+
+    #[test]
+    fn other_window_open_is_true_only_while_another_window_runs() {
+        let temp = TempDir::new().expect("temp dir");
+        let paths = AppPaths::from_root(temp.path().join("videotool"));
+        let first = AppState::bootstrap(paths.clone()).expect("bootstrap");
+        assert!(!first.other_window_open());
+
+        let second = AppState::bootstrap(paths).expect("bootstrap");
+        assert!(first.other_window_open());
+        // 확인한 뒤에도 자신의 잠금을 유지해야 다른 창이 이 창을 알 수 있다.
+        assert!(second.other_window_open());
+
+        drop(second);
+        assert!(!first.other_window_open());
     }
 
     #[test]

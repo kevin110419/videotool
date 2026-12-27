@@ -1,0 +1,85 @@
+# 태그의 설치 파일을 빌드·서명해 같은 태그의 릴리즈 초안에 latest.json과 함께 첨부한다.
+# 실행 전에 태그를 푸시하고 릴리즈 노트를 적은 초안을 만든다: gh release create v1.6.0 --draft --verify-tag --title "..." --notes-file notes.md
+# 실행: gh workflow run release.yml --ref v1.6.0
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      linux:
+        description: Linux 패키지(deb, AppImage)도 첨부
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    if: github.ref_type == 'tag'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Install dependencies
+        run: |
+          npm install -g pnpm@12.30.1
+          pnpm install --frozen-lockfile
+      - name: Build installers
+        run: pnpm build:windows
+      - uses: actions/upload-artifact@v7
+        with:
+          name: videotool-windows-x64
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+  linux:
+    if: github.ref_type == 'tag' && inputs.linux
+    uses: ./.github/workflows/linux-build.yml
+
+  publish:
+    needs: [windows, linux]
+    # Linux를 제외하면 linux 작업은 건너뛴 상태가 된다.
+    if: ${{ !cancelled() && needs.windows.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.linux.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Install dependencies
+        run: |
+          npm install -g pnpm@12.30.1
+          pnpm install --frozen-lockfile
+      - name: Check version and draft
+        run: |
+          grep -qx "version = \"${TAG#v}\"" src-tauri/Cargo.toml
+          test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
+          gh release view "$TAG" --json body --jq .body > notes.md
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+      - name: Sign
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          mkdir release
+          find artifacts -type f -exec mv -t release {} +
+          for file in release/*; do
+            pnpm tauri signer sign --app-version "${TAG#v}" "$file"
+          done
+      - name: Attach to the draft
+        run: |
+          node scripts/create-latest-json.mjs release notes.md
+          rm release/*.sig
+          gh release upload "$TAG" release/* --clobber

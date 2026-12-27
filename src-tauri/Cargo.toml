@@ -1,6 +1,6 @@
 [package]
 name = "videotool"
-version = "1.5.2"
+version = "1.6.0"
 description = "Local cross-platform video editing and AI subtitle/translation desktop application"
 authors = ["videotool"]
 edition = "2021"
@@ -28,6 +28,7 @@ sysinfo = "0.33"
 tar = "0.4"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "io-util", "net"] }
 tokio-util = "0.7"

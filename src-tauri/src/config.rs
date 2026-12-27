@@ -107,12 +107,14 @@ impl WorkspaceId {
 #[serde(rename_all = "camelCase")]
 pub struct GeneralConfig {
     pub default_workspace: WorkspaceId,
+    pub check_updates_on_startup: bool,
 }
 
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             default_workspace: WorkspaceId::Edit,
+            check_updates_on_startup: true,
         }
     }
 }
@@ -399,6 +401,16 @@ fn parse_and_validate(root: &toml::map::Map<String, Value>) -> (AppConfig, Vec<S
                 "general.default_workspace 값이 올바르지 않아 기본값(\"{}\")으로 복구했습니다.",
                 defaults.general.default_workspace.as_str()
             )),
+        }
+
+        // 이전 버전의 파일에 없는 항목은 안내 없이 기본값을 쓴다.
+        match general.get("check_updates_on_startup") {
+            None => {}
+            Some(Value::Boolean(v)) => config.general.check_updates_on_startup = *v,
+            Some(_) => notes.push(
+                "general.check_updates_on_startup 값이 true 또는 false가 아니어서 기본값(true)으로 복구했습니다."
+                    .to_string(),
+            ),
         }
     } else {
         notes.push("[general] 섹션이 누락되어 기본값으로 복구했습니다.".to_string());
@@ -878,6 +890,8 @@ schema_version = {schema_version}
 [general]
 # 기본 시작 작업 영역: "edit" | "stt" | "translate"
 default_workspace = "{default_workspace}"
+# 앱을 시작할 때 새 버전 확인 여부 (false면 설정 화면에서 직접 확인할 때만 조회)
+check_updates_on_startup = {check_updates_on_startup}
 
 [media]
 # FFmpeg / FFprobe 디렉터리 경로 (비어 있으면 runtimes/ffmpeg 또는 시스템 PATH 자동 탐색)
@@ -957,6 +971,7 @@ gpu = "{gpu}"
 "#,
         schema_version = config.schema_version,
         default_workspace = config.general.default_workspace.as_str(),
+        check_updates_on_startup = config.general.check_updates_on_startup,
         ffmpeg_dir = escaped_ffmpeg_dir,
         vad_enabled = config.vad.enabled,
         threshold = config.vad.threshold,
@@ -1169,6 +1184,7 @@ entropy_threshold = 2.6
         let path = temp.path().join("config.toml");
 
         let saved = update_config(&path, |config| {
+            config.general.check_updates_on_startup = false;
             config.runtime.backend = Some(BackendKind::Vulkan);
             config.runtime.gpu = Some(r#"GPU "A" \ B"#.to_string());
             config.vad.enabled = false;

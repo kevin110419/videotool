@@ -35,6 +35,8 @@ export interface PendingReencodeConfirm {
   outputDir: string;
   report: CompatibilityReport;
   clips: ExportCutClip[];
+  /** clips와 같은 순서의 타임라인 컷 ID */
+  clipIds: string[];
 }
 
 export interface TimelineStoreState {
@@ -70,7 +72,8 @@ export interface TimelineStoreState {
     settings: ExportConfig,
   ) => Promise<void>;
   requestExport: (mode: ExportMode) => Promise<void>;
-  confirmReencodeExport: () => Promise<void>;
+  /** simple이면 컷을 바깥쪽 키프레임까지 넓혀 무손실로, precise이면 재인코딩으로 저장한다. */
+  confirmReencodeExport: (method: "simple" | "precise") => Promise<void>;
   cancelReencodeExport: () => void;
   handleExportCompleted: (event: ExportCompletedEvent) => void;
   clearExportNotice: () => void;
@@ -439,6 +442,7 @@ export const useTimelineStore = create<TimelineStoreState>()(
               outputDir,
               report,
               clips: exportClips,
+              clipIds: clips.map((clip) => clip.id),
             };
           });
           return;
@@ -468,11 +472,18 @@ export const useTimelineStore = create<TimelineStoreState>()(
       }
     },
 
-    confirmReencodeExport: async () => {
+    confirmReencodeExport: async (method) => {
       const pending = get().pendingReencodeConfirm;
       if (!pending) {
         return;
       }
+      const exportClips = pending.clips.map((clip, idx) => {
+        const range =
+          method === "simple" &&
+          pending.report.mismatches.find((item) => item.clipIndex === idx)
+            ?.keyframeRange;
+        return range ? { ...clip, startSec: range[0], endSec: range[1] } : clip;
+      });
 
       set((state) => {
         state.pendingReencodeConfirm = null;
@@ -483,20 +494,36 @@ export const useTimelineStore = create<TimelineStoreState>()(
       try {
         const snapshot = await startExportJob(
           {
-            clips: pending.clips,
+            clips: exportClips,
             mode: pending.mode,
             outputDir: pending.outputDir,
-            allowReencode: true,
+            allowReencode: method === "precise",
           },
           (event) => useJobStore.getState().applySnapshot(event),
         );
+        if (method === "simple") {
+          set((state) => {
+            for (const clip of state.clips) {
+              const idx = pending.clipIds.indexOf(clip.id);
+              // 저장을 준비하는 동안 사용자가 바꾼 컷은 그대로 둔다.
+              if (
+                idx >= 0 &&
+                clip.sourceStartSec === pending.clips[idx].startSec &&
+                clip.sourceEndSec === pending.clips[idx].endSec
+              ) {
+                clip.sourceStartSec = exportClips[idx].startSec;
+                clip.sourceEndSec = exportClips[idx].endSec;
+              }
+            }
+          });
+        }
         useJobStore.getState().applySnapshot(snapshot);
       } catch (err) {
         set((state) => {
           state.exportError =
             err instanceof Error
               ? err.message
-              : "정밀 재인코딩 저장을 시작하지 못했습니다.";
+              : "저장 작업을 시작하지 못했습니다.";
         });
       } finally {
         set((state) => {

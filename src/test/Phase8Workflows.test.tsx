@@ -111,7 +111,7 @@ describe("Phase 8 release UI and independent workflows regression", () => {
             dbSchemaVersion: 2,
             config: {
               schemaVersion: 1,
-              general: { defaultWorkspace: "edit" },
+              general: { defaultWorkspace: "edit", checkUpdatesOnStartup: false },
               vad: {
                 enabled: true,
                 threshold: 0.5,
